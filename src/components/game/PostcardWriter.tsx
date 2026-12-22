@@ -1,193 +1,110 @@
 'use client';
 
-import { useState, useCallback, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
+import { useMemo, useState } from 'react';
 import EleniCharacter from '@/components/eleni/EleniCharacter';
-import CelebrationOverlay from '@/components/ui/CelebrationOverlay';
+import Draggable from '@/components/game/kit/Draggable';
+import { RoundEntrance, Scene, Tray } from '@/components/game/kit/parts';
+import { tileState, useGameFlow } from '@/components/game/kit/useGameFlow';
 import GameShell from '@/components/ui/GameShell';
 import WordCard from '@/components/ui/WordCard';
-import { useGameStore } from '@/lib/store';
-import { speak, speakWord, speakFeedback, speakReveal } from '@/lib/speech';
-import { useGameSpeech, useWrongAttempts } from '@/lib/useGameSpeech';
-import { playSoundEffect } from '@/lib/audio';
 import { getPostcards } from '@/content/registry';
 import type { PostcardRound } from '@/content/types';
 import { buildChoiceSet, getBalancedAnswerIndex } from '@/lib/roundSelector';
+import { speak, speakWord } from '@/lib/speech';
+import { useGameStore } from '@/lib/store';
 import { useContentSession } from '@/lib/useContentSession';
 
 const postcardId = (postcard: PostcardRound) => postcard.id;
 const textId = (text: string) => text;
 
-interface Props {
-  worldId: number;
-  onComplete: () => void;
-}
+interface Props { worldId: number; onComplete: () => void }
 
-type Phase = 'pick' | 'won';
-
+/** Finish the postcard: the photo says what is missing, the words must be read. */
 export default function PostcardWriter({ worldId, onComplete }: Props) {
-  const [round, setRound] = useState(0);
-  const [phase, setPhase] = useState<Phase>('pick');
-  const [wrongPick, setWrongPick] = useState<string | null>(null);
-  const [choices, setChoices] = useState<string[]>([]);
-  const [stamps, setStamps] = useState(0);
-  const [showCelebration, setShowCelebration] = useState(false);
-  const enabledContentPackIds = useGameStore((state) => state.enabledContentPackIds);
-  const postcardPool = useMemo(() => getPostcards(enabledContentPackIds), [enabledContentPackIds]);
+  const packs = useGameStore((state) => state.enabledContentPackIds);
+  const postcardPool = useMemo(() => getPostcards(packs), [packs]);
   const session = useContentSession({ gameId: 'postcard-writer', candidates: postcardPool, count: 6, getId: postcardId });
-  const rounds = session.items;
-  const { completeGame, addCoins, incrementStreak, resetStreak, recordSoundAttempt } = useGameStore();
-
-  const current = rounds[round];
-  const isLast = round >= rounds.length - 1;
-
-  useEffect(() => {
-    setPhase('pick');
-    setWrongPick(null);
-    setChoices(buildChoiceSet(current.correct, current.options, {
-      count: current.options.length,
-      seed: `${session.seed}:${current.id}:choices`,
-      answerIndex: getBalancedAnswerIndex(round, current.options.length, session.seed),
+  const rounds = useMemo(() => session.items.map((card, index) => ({
+    ...card,
+    choices: buildChoiceSet(card.correct, card.options, {
+      count: card.options.length,
+      seed: `${session.seed}:${card.id}:choices`,
+      answerIndex: getBalancedAnswerIndex(index, card.options.length, session.seed),
       getId: textId,
-    }));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [round]);
+    }),
+  })), [session]);
+  const [over, setOver] = useState(false);
+  const flow = useGameFlow({
+    worldId, gameId: 'postcard-writer', total: rounds.length, coins: 12,
+    prompt: (round) => [{ say: rounds[round].spoken }],
+  });
+  const current = rounds[flow.round];
+  const [before, after] = current.template.split('___');
 
-  // Recorded line: "I can see a blank."
-  const { replay } = useGameSpeech(phase === 'pick' ? current.spoken : null, [round, phase]);
-
-  const { shouldReveal, recordWrong } = useWrongAttempts(round, 2);
-
-  const advance = useCallback(() => {
-    if (isLast) {
-      completeGame(worldId, 'postcard-writer');
-      addCoins(12);
-      setShowCelebration(true);
-    } else {
-      setRound((r) => r + 1);
-    }
-  }, [isLast, worldId, completeGame, addCoins]);
-
-  useEffect(() => {
-    if (shouldReveal && phase === 'pick') {
-      (async () => {
-        recordSoundAttempt('sentences', false);
-        await speakReveal(current.correct);
-        setPhase('won');
-        setStamps((s) => s + 1);
-        await new Promise((r) => setTimeout(r, 1100));
-        advance();
-      })();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shouldReveal, phase]);
-
-  const pick = useCallback(
-    (w: string) => {
-      if (phase !== 'pick') return;
-      if (w === current.correct) {
-        recordSoundAttempt('sentences', true);
-        incrementStreak();
-        playSoundEffect('coin');
-        setPhase('won');
-        setStamps((s) => s + 1);
-        (async () => {
-          await speakWord(w);
-          await speakFeedback(isLast ? 'complete' : 'correct');
-          await new Promise((r) => setTimeout(r, 800));
-          advance();
-        })();
-      } else {
-        recordSoundAttempt('sentences', false);
-        recordWrong();
-        resetStreak();
-        playSoundEffect('wrong');
-        setWrongPick(w);
-        (async () => {
-          await speakWord(w); // hear her pick
-          await speak(current.spoken); // re-read the sentence with the blank
-          setWrongPick(null);
-        })();
-      }
-    },
-    [phase, current, isLast, advance, incrementStreak, resetStreak, recordWrong, recordSoundAttempt],
-  );
-
-  const filled = phase === 'won';
+  const write = (word: string, element: Element | null) => {
+    if (word === current.correct) flow.win({ skill: 'sentences', at: document.querySelector('[data-drop="blank"]') ?? element, say: () => speakWord(word) });
+    else flow.miss({ key: word, skill: 'sentences', say: async () => { await speakWord(word); await speak(current.spoken); } });
+  };
 
   return (
-    <GameShell
-      complete={showCelebration}
-      onBack={onComplete}
-      onReplay={replay}
-      round={round}
-      totalRounds={rounds.length}
-      progressIcon="📮"
-      bgClassName="from-cyan-300/60 to-orange-200/50"
-    >
-      <div className="flex-1 flex flex-col items-center justify-between py-2">
-        {/* Leni + prompt */}
-        <div className="flex flex-col items-center">
-          <EleniCharacter pose={filled ? 'celebrating' : 'excited'} size={118} />
-          <p className="text-cyan-900 font-[Fredoka] font-bold text-2xl text-center px-3">
-            {filled ? 'Postcard sent!' : 'Which word finishes the postcard?'}
-          </p>
-        </div>
-
-        {/* The postcard — the PHOTO decides the answer; she must READ the
-            word options below to find the one that matches it */}
-        <div className="bg-white rounded-3xl px-7 py-5 shadow-xl max-w-lg border-4 border-dashed border-orange-200 relative">
-          <span className="absolute top-2 right-3 text-3xl">{filled ? '📮' : '🖊️'}</span>
-          <div className="flex justify-center mb-2">
-            <div className="bg-cyan-50 border-4 border-white rounded-2xl p-2 shadow-md rotate-[-2deg]">
-              <WordCard word={current.correct} size={120} />
+    <GameShell {...flow.shell} words={rounds.map((round) => round.correct)} onBack={onComplete}>
+      <Scene className="!justify-end">
+        <motion.div
+          key={flow.round}
+          initial={{ x: 380, rotate: 14 }}
+          animate={{ x: 0, rotate: -1.5 }}
+          transition={{ type: 'spring', stiffness: 170, damping: 19 }}
+          className="relative mt-auto w-full max-w-md bg-[#FFFDF6] p-3 shadow-[0_16px_28px_rgba(0,0,0,0.35)]"
+        >
+          <div aria-hidden="true" className="absolute inset-0 border-[9px] border-transparent [border-image:repeating-linear-gradient(135deg,#E5484D_0_12px,#FFFDF6_12px_22px,#3B82C4_22px_34px,#FFFDF6_34px_44px)_9]" />
+          <div className="relative flex gap-3 p-2">
+            <div className="grid aspect-square w-[52%] place-items-center rounded-md bg-[linear-gradient(180deg,#A9E4F5_0_60%,#F7DCA0_60%)] p-3 shadow-[inset_0_0_0_5px_#fff,0_3px_8px_rgba(0,0,0,0.25)]">
+              <WordCard word={current.correct} size="fill" />
+            </div>
+            <div className="flex flex-1 flex-col items-end justify-between">
+              <motion.span
+                initial={false}
+                animate={flow.won ? { scale: [2.2, 1], opacity: 1, rotate: 8 } : { scale: 1, opacity: 0.35, rotate: 8 }}
+                transition={{ duration: 0.3 }}
+                className="block w-[4.6rem] border-4 border-dotted border-[#E5484D] bg-white p-1"
+              >
+                <img src="/images/art/companions/companion-manatee.webp" alt="" className="h-12 w-full object-contain" />
+              </motion.span>
+              <span aria-hidden="true" className="mb-3 w-full space-y-3">{[100, 100, 64].map((width, i) => <span key={i} className="block h-1 rounded-full bg-[#CFC6B0]" style={{ width: `${width}%` }} />)}</span>
             </div>
           </div>
-          <p className="text-4xl font-bold font-[Fredoka] text-gray-800 leading-snug text-center">
-            {current.template.split('___')[0]}
+          <p className="relative px-2 pb-3 pt-3 text-center font-display text-[clamp(1.8rem,8vw,2.9rem)] font-semibold leading-[1.45] text-[var(--ink)]">
+            {before}
             <span
-              className={`inline-block min-w-[110px] text-center mx-1 rounded-xl px-2 ${
-                filled ? 'bg-green-100 text-green-700' : 'bg-orange-100 text-orange-300 border-b-4 border-dashed border-orange-300'
-              }`}
+              data-drop={flow.won ? undefined : 'blank'}
+              className={`mx-1 inline-grid h-[1.45em] min-w-[3.1em] place-items-center rounded-xl align-middle leading-none transition-transform ${flow.won ? 'text-[var(--accent)]' : `border-4 border-dashed border-[var(--accent)] ${over ? 'scale-110 bg-[var(--glow)]/50' : 'bg-[var(--glow)]/20'}`}`}
             >
-              {filled ? current.correct : '···'}
+              {flow.won ? current.correct : ''}
             </span>
-            {current.template.split('___')[1]}
+            {after}
           </p>
-        </div>
-
-        {/* TEXT-ONLY word choices — the reading is in decoding these */}
-        <div className="flex gap-3 flex-wrap justify-center">
-          {choices.map((w) => {
-            const highlight = (filled || shouldReveal) && w === current.correct;
-            return (
-              <motion.button
-                key={`${round}-${w}`}
-                onClick={() => pick(w)}
-                disabled={phase !== 'pick'}
-                animate={wrongPick === w ? { x: [-8, 8, -8, 8, 0] } : {}}
-                whileTap={{ scale: 0.92 }}
-                className={`px-7 py-5 rounded-3xl shadow-xl bg-white press-3d transition-all ${
-                  highlight ? 'ring-4 ring-green-400 animate-hint-pulse scale-105' : ''
-                }`}
-              >
-                <span className="text-5xl font-bold font-[Fredoka] text-gray-800 lowercase">{w}</span>
-              </motion.button>
-            );
-          })}
-        </div>
-
-        {/* Stamp collection */}
-        <div className="flex gap-2 bg-white/60 rounded-2xl px-4 py-1.5 shadow-inner items-center min-h-[44px]">
-          {rounds.map((_, i) => (
-            <span key={i} className={`text-3xl ${i < stamps ? '' : 'opacity-25 grayscale'}`}>
-              📮
-            </span>
+        </motion.div>
+        <EleniCharacter pose={flow.mood} size="clamp(118px, 34vw, 200px)" className="-mb-2 mt-3" />
+      </Scene>
+      <Tray>
+        <RoundEntrance id={flow.round} className="grid grid-cols-3 gap-3">
+          {current.choices.map((word) => (
+            <Draggable
+              key={word}
+              label={word}
+              disabled={flow.won}
+              state={tileState(flow, word, word === current.correct)}
+              className="min-h-[5.2rem] w-full px-2"
+              onHover={(zone) => setOver(zone === 'blank')}
+              onTap={(element) => write(word, element)}
+              onDrop={(zone, element) => { if (zone === 'blank') write(word, element); }}
+            >
+              <span className="font-display text-[clamp(2.1rem,9.4vw,3.2rem)] font-bold lowercase leading-none">{word}</span>
+            </Draggable>
           ))}
-        </div>
-      </div>
-
-      <CelebrationOverlay show={showCelebration} message="Mail delivered!" onComplete={onComplete} />
+        </RoundEntrance>
+      </Tray>
     </GameShell>
   );
 }

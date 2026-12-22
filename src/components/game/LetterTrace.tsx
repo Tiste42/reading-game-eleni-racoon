@@ -1,241 +1,106 @@
 'use client';
 
-import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import EleniCharacter from '@/components/eleni/EleniCharacter';
-import CelebrationOverlay from '@/components/ui/CelebrationOverlay';
+import { motion } from 'framer-motion';
+import { useMemo, useState } from 'react';
+import { ElenisTurn, LetterTile, RoundEntrance, Scene, Tray } from '@/components/game/kit/parts';
+import LetterTracer from '@/components/game/kit/LetterTracer';
+import { tileState, useGameFlow } from '@/components/game/kit/useGameFlow';
 import GameShell from '@/components/ui/GameShell';
 import WordCard from '@/components/ui/WordCard';
-import PressButton from '@/components/ui/PressButton';
-import { useGameStore } from '@/lib/store';
-import { speakPhoneme, speakWord, speakFeedback, speakReveal } from '@/lib/speech';
-import { useComposedSpeech, useWrongAttempts } from '@/lib/useGameSpeech';
-import { playSoundEffect } from '@/lib/audio';
-import { getInitialSoundGroups } from '@/content/registry';
-import { getPracticedPhonemes } from '@/content/progression';
-import { buildChoiceSet, getBalancedAnswerIndex } from '@/lib/roundSelector';
-import { useContentSession } from '@/lib/useContentSession';
 import { canShareSoundChoices } from '@/content/phonemeConflicts';
+import { getPracticedPhonemes } from '@/content/progression';
+import { getInitialSoundGroups } from '@/content/registry';
+import { buildChoiceSet, getBalancedAnswerIndex } from '@/lib/roundSelector';
+import { speakPhoneme, speakWord } from '@/lib/speech';
+import { useGameStore } from '@/lib/store';
+import { useContentSession } from '@/lib/useContentSession';
 
-// Every word here has a pre-generated "What letter does X start with?" narration line
-interface PictureRound {
-  id: string;
-  word: string;
-  letter: string;
-  phonemeId: string;
-}
-
+interface PictureRound { id: string; word: string; letter: string; phonemeId: string }
 const pictureId = (picture: PictureRound) => picture.id;
 const letterId = (letter: string) => letter;
 
-// World 2 letter set — distractors only ever come from taught letters
+interface Props { worldId: number; onComplete: () => void }
 
-interface Props {
-  worldId: number;
-  onComplete: () => void;
-}
-
-type Phase = 'play' | 'won' | 'model';
-
+/** Work out the first letter, then write it with a finger while it sounds. */
 export default function LetterTrace({ worldId, onComplete }: Props) {
-  const [round, setRound] = useState(0);
-  const [phase, setPhase] = useState<Phase>('play');
-  const [wrongPick, setWrongPick] = useState<string | null>(null);
-  const [showCelebration, setShowCelebration] = useState(false);
-  const enabledContentPackIds = useGameStore((state) => state.enabledContentPackIds);
-  const taughtPhonemes = useGameStore((state) => state.taughtPhonemes);
-  const practicedPhonemes = useMemo(
-    () => getPracticedPhonemes(enabledContentPackIds, taughtPhonemes),
-    [enabledContentPackIds, taughtPhonemes],
-  );
-  const groups = useMemo(
-    () => getInitialSoundGroups(enabledContentPackIds, practicedPhonemes),
-    [enabledContentPackIds, practicedPhonemes],
-  );
+  const packs = useGameStore((state) => state.enabledContentPackIds);
+  const taught = useGameStore((state) => state.taughtPhonemes);
+  const practiced = useMemo(() => getPracticedPhonemes(packs, taught), [packs, taught]);
+  const groups = useMemo(() => getInitialSoundGroups(packs, practiced), [packs, practiced]);
   const pictures = useMemo<PictureRound[]>(() => groups.flatMap((group) => group.words.map((word) => ({
-    id: `${group.id}:${word.id}`,
-    word: word.text,
-    letter: group.letter,
-    phonemeId: group.phonemeId,
+    id: `${group.id}:${word.id}`, word: word.text, letter: group.letter, phonemeId: group.phonemeId,
   }))), [groups]);
   const session = useContentSession({ gameId: 'letter-trace', candidates: pictures, count: 6, getId: pictureId });
   const rounds = session.items;
-  const availableLetters = useMemo(() => [...new Set(groups.map((group) => group.letter))], [groups]);
   const phonemeByLetter = useMemo(() => new Map(groups.map((group) => [group.letter, group.phonemeId])), [groups]);
-  const [choicesByRound] = useState(() => rounds.map((current, index) =>
-    buildChoiceSet(current.letter, availableLetters, {
-      count: 3,
-      seed: `${session.seed}:${current.id}:choices`,
-      answerIndex: getBalancedAnswerIndex(index, 3, session.seed),
-      getId: letterId,
-      canUseDistractor: (answer, distractor) => canShareSoundChoices(
-        phonemeByLetter.get(answer) || answer,
-        phonemeByLetter.get(distractor) || distractor,
-      ),
-    }),
-  ));
-  const { completeGame, addCoins, masterPhoneme, incrementStreak, resetStreak, recordSoundAttempt } = useGameStore();
+  const [choicesByRound] = useState(() => rounds.map((current, index) => buildChoiceSet(current.letter, [...phonemeByLetter.keys()], {
+    count: 3,
+    seed: `${session.seed}:${current.id}:choices`,
+    answerIndex: getBalancedAnswerIndex(index, 3, session.seed),
+    getId: letterId,
+    canUseDistractor: (answer, distractor) => canShareSoundChoices(phonemeByLetter.get(answer) || answer, phonemeByLetter.get(distractor) || distractor),
+  })));
+  const masterPhoneme = useGameStore((state) => state.masterPhoneme);
+  const [writing, setWriting] = useState(-1);
 
-  const current = rounds[round];
-  const choices = choicesByRound[round];
-  const isLast = round >= rounds.length - 1;
-
-  useEffect(() => {
-    setPhase('play');
-    setWrongPick(null);
-  }, [round]);
-
-  // Per-word instruction line — every one exists as a pre-generated narration file
-  const { replay } = useComposedSpeech(
-    [
-      { say: 'What letter does it start with?' },
-      { pause: 200 },
-      { options: [current.word] },
-    ],
-    [round],
-  );
-
-  const { shouldReveal, recordWrong } = useWrongAttempts(round, 2);
-
-  const advance = useCallback(() => {
-    if (isLast) {
-      completeGame(worldId, 'letter-trace');
-      addCoins(8);
-      setShowCelebration(true);
-    } else {
-      setRound((r) => r + 1);
-    }
-  }, [isLast, worldId, completeGame, addCoins]);
-
-  // Two misses → Leni models: "Not quite, the answer is... /s/" + the word,
-  // with the right tile glowing green. Then auto-advance — never a dead end.
-  const modeling = useRef(false);
-  useEffect(() => {
-    if (shouldReveal && phase === 'play' && !modeling.current) {
-      modeling.current = true;
-      setPhase('model');
-      (async () => {
-        recordSoundAttempt(current.phonemeId, false);
-        await speakReveal(current.phonemeId);
-        await speakWord(current.word);
-        await new Promise((r) => setTimeout(r, 800));
-        modeling.current = false;
-        advance();
-      })();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shouldReveal, phase]);
-
-  const pickLetter = useCallback(
-    (letter: string) => {
-      if (phase !== 'play') return;
-      if (letter === current.letter) {
-        recordSoundAttempt(current.phonemeId, true);
-        incrementStreak();
-        masterPhoneme(current.phonemeId);
-        playSoundEffect('coin');
-        setPhase('won');
-        (async () => {
-          await speakPhoneme(current.phonemeId);
-          await speakWord(current.word);
-          await speakFeedback(isLast ? 'complete' : 'correct');
-          await new Promise((r) => setTimeout(r, 800));
-          advance();
-        })();
-      } else {
-        recordSoundAttempt(current.phonemeId, false);
-        recordWrong();
-        resetStreak();
-        playSoundEffect('wrong');
-        setWrongPick(letter);
-        // Re-teach: replay the word so she re-hears its first sound, then retry
-        (async () => {
-          await speakWord(current.word);
-          setWrongPick(null);
-        })();
-      }
-    },
-    [phase, current, isLast, advance, incrementStreak, masterPhoneme, resetStreak, recordWrong, recordSoundAttempt],
-  );
+  const flow = useGameFlow({
+    worldId, gameId: 'letter-trace', total: rounds.length, coins: 8,
+    prompt: (round) => [{ say: 'What letter does it start with?' }, { pause: 120 }, { say: rounds[round].word }],
+  });
+  const current = rounds[flow.round];
+  const tracing = writing === flow.round;
 
   return (
-    <GameShell
-      complete={showCelebration}
-      onBack={onComplete}
-      onReplay={replay}
-      round={round}
-      totalRounds={rounds.length}
-      progressIcon="🌻"
-      bgClassName="from-purple-400/60 to-pink-300/50"
-    >
-      <div className="flex-1 flex flex-col items-center justify-between py-2">
-        {/* Leni + prompt */}
-        <div className="flex flex-col items-center">
-          <EleniCharacter pose={phase === 'won' ? 'celebrating' : 'excited'} size={120} />
-          <p
-            data-testid="letter-trace-prompt"
-            className="text-purple-900 font-[Fredoka] font-bold text-2xl text-center"
-          >
-            What letter does it start with?
-          </p>
-        </div>
-
-        {/* Big picture — tap to re-hear the word */}
-        <motion.div
-          key={round}
-          initial={{ scale: 0, rotate: -6 }}
-          animate={{ scale: 1, rotate: 0 }}
-          transition={{ type: 'spring', stiffness: 240, damping: 16 }}
-        >
-          <PressButton
-            onClick={() => speakWord(current.word)}
-            className="bg-white rounded-[2rem] p-4 shadow-xl flex items-center justify-center"
-            aria-label={`Hear ${current.word}`}
-          >
-            <WordCard word={current.word} size={170} />
-          </PressButton>
-        </motion.div>
-
-        {/* The letter choices */}
-        <div className="flex gap-4">
-          {choices.map((letter) => {
+    <GameShell {...flow.shell} onBack={onComplete}>
+      <Scene className="!justify-end">
+        {tracing ? (
+          <motion.div key={`trace-${flow.round}`} initial={{ scale: 0.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ type: 'spring', stiffness: 260, damping: 18 }} className="bubble my-auto px-4 pb-4 pt-3">
+            <LetterTracer
+              letter={current.letter}
+              phonemeId={current.phonemeId}
+              onDone={() => {
+                masterPhoneme(current.phonemeId);
+                flow.win({ skill: current.phonemeId, say: async () => { await speakPhoneme(current.phonemeId); await speakWord(current.word); } });
+              }}
+            />
+          </motion.div>
+        ) : (
+          <p data-testid="letter-trace-prompt" className="mb-auto mt-5 rounded-full bg-[var(--tray)]/85 px-5 py-2 text-center font-display text-lg font-semibold text-white">What letter does it start with?</p>
+        )}
+        <ElenisTurn mood={flow.mood} size={tracing ? 'clamp(92px, 25vw, 150px)' : 'clamp(150px, 42vw, 240px)'} className="!mt-0">
+          <button type="button" aria-label={`Hear ${current.word}`} onClick={() => { flow.cancel(); void speakWord(current.word); }} className={`grid place-items-center transition-all ${tracing ? 'h-[84px] w-[84px]' : 'h-[clamp(120px,34vw,190px)] w-[clamp(120px,34vw,190px)]'}`}>
+            <WordCard word={current.word} size="fill" />
+          </button>
+        </ElenisTurn>
+      </Scene>
+      <Tray>
+        <RoundEntrance id={flow.round} className="mx-auto grid max-w-md grid-cols-3 gap-4">
+          {choicesByRound[flow.round].map((letter) => {
             const isAnswer = letter === current.letter;
-            const highlight = (phase !== 'play' || shouldReveal) && isAnswer;
             return (
-              <motion.button
-                key={`${round}-${letter}`}
-                onClick={() => pickLetter(letter)}
-                disabled={phase !== 'play'}
-                animate={wrongPick === letter ? { x: [-8, 8, -8, 8, 0] } : highlight ? { scale: [1, 1.15, 1] } : {}}
-                whileTap={{ scale: 0.92 }}
-                className={`w-[104px] h-[112px] rounded-3xl bg-white shadow-xl press-3d flex items-center justify-center text-7xl font-bold font-[Fredoka] text-gray-800 lowercase transition-all ${
-                  highlight ? 'ring-4 ring-green-400 animate-hint-pulse' : ''
-                }`}
-              >
-                {letter}
-              </motion.button>
+              <LetterTile
+                key={letter}
+                letter={letter}
+                className="w-full"
+                state={tracing ? (isAnswer ? 'right' : 'quiet') : tileState(flow, letter, isAnswer)}
+                disabled={flow.won || tracing}
+                onClick={(event) => {
+                  if (isAnswer) {
+                    flow.step({ at: event.currentTarget });
+                    void speakPhoneme(current.phonemeId);
+                    setWriting(flow.round);
+                  } else {
+                    flow.miss({ key: letter, skill: current.phonemeId, say: async () => {
+                      await speakPhoneme(phonemeByLetter.get(letter) || letter);
+                      await speakWord(current.word);
+                    } });
+                  }
+                }}
+              />
             );
           })}
-        </div>
-
-        {/* On win/model: connect the letter to the word */}
-        <div className="min-h-[48px] flex items-center justify-center">
-          <AnimatePresence>
-            {phase !== 'play' && (
-              <motion.p
-                initial={{ scale: 0, y: 10 }}
-                animate={{ scale: 1, y: 0 }}
-                exit={{ opacity: 0 }}
-                className="text-3xl font-bold font-[Fredoka] text-purple-700 lowercase"
-              >
-                {current.letter} — {current.word}
-              </motion.p>
-            )}
-          </AnimatePresence>
-        </div>
-      </div>
-
-      <CelebrationOverlay show={showCelebration} message="Beginning sounds star!" onComplete={onComplete} />
+        </RoundEntrance>
+      </Tray>
     </GameShell>
   );
 }

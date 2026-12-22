@@ -1,174 +1,112 @@
 'use client';
 
-import { useState, useCallback, useMemo } from 'react';
 import { motion } from 'framer-motion';
+import { useMemo, useState } from 'react';
 import EleniCharacter from '@/components/eleni/EleniCharacter';
-import CelebrationOverlay from '@/components/ui/CelebrationOverlay';
+import { useGameFlow } from '@/components/game/kit/useGameFlow';
+import { Scene, Tray } from '@/components/game/kit/parts';
+import { SpeakerIcon, StarIcon } from '@/components/ui/Icons';
 import GameShell from '@/components/ui/GameShell';
+import { buildPrintAudioCards, REQUIRED_HEART_WORDS, type MemoryCard } from '@/content/learningIntegrity';
+import { shuffleSeeded } from '@/lib/roundSelector';
+import { speak, speakWord } from '@/lib/speech';
 import { useGameStore } from '@/lib/store';
-import { speakWord, speakFeedback } from '@/lib/speech';
-import { useGameSpeech } from '@/lib/useGameSpeech';
-import { playSoundEffect } from '@/lib/audio';
-import { REQUIRED_HEART_WORDS, buildPrintAudioCards } from '@/content/learningIntegrity';
 import { useContentSession } from '@/lib/useContentSession';
 
+const PAIRS = 4;
+const PROMPT = 'Match each printed word to its sound!';
 const heartWordId = (word: string) => word;
 
-function shuffle<T>(items: T[]): T[] {
-  return [...items].sort(() => Math.random() - 0.5);
-}
+interface Props { worldId: number; onComplete: () => void }
 
-interface Props {
-  worldId: number;
-  onComplete: () => void;
-}
-
+/** Memory with a twist: one card shows a heart word, its partner says it. */
 export default function TreasureMemory({ worldId, onComplete }: Props) {
-  const masteredWords = useGameStore((state) => state.masteredWords);
-  const masteredHeartWords = useMemo(() =>
-    REQUIRED_HEART_WORDS.filter((word) => masteredWords.includes(word)),
-  [masteredWords]);
-  const session = useContentSession({
-    gameId: 'treasure-memory',
-    candidates: masteredHeartWords,
-    count: 4,
-    getId: heartWordId,
+  const mastered = useGameStore((state) => state.masteredWords);
+  const [pool] = useState(() => {
+    const known = REQUIRED_HEART_WORDS.filter((word) => mastered.includes(word));
+    // Words she has mapped come first. If there are too few, top up instead of
+    // sending her away: hearing and matching a new one still teaches it.
+    return known.length >= PAIRS ? known : [...known, ...REQUIRED_HEART_WORDS.filter((word) => !known.includes(word))].slice(0, PAIRS);
   });
-  const selectedWords = session.items;
-  const cards = useMemo(() => shuffle(buildPrintAudioCards(selectedWords)), [selectedWords]);
-  const [flipped, setFlipped] = useState<string[]>([]);
-  const [matched, setMatched] = useState<Set<string>>(new Set());
-  const [showCelebration, setShowCelebration] = useState(false);
-  const { completeGame, addCoins, masterWord, recordSoundAttempt } = useGameStore();
+  const session = useContentSession({ gameId: 'treasure-memory', candidates: pool, count: PAIRS, getId: heartWordId });
+  const cards = useMemo(() => shuffleSeeded(buildPrintAudioCards(session.items), `${session.seed}:cards`), [session]);
+  const masterWord = useGameStore((state) => state.masterWord);
+  const [open, setOpen] = useState<string[]>([]);
+  const [matched, setMatched] = useState<string[]>([]);
+  const flow = useGameFlow({
+    worldId, gameId: 'treasure-memory', total: session.items.length, coins: 10,
+    prompt: (round) => (round === 0 ? [{ say: PROMPT }] : []),
+  });
 
-  const { replay } = useGameSpeech('Match each printed word to its sound!', []);
-
-  const handleFlip = useCallback((id: string) => {
-    if (flipped.length >= 2) return;
-    const card = cards.find((candidate) => candidate.id === id);
-    if (!card || flipped.includes(id) || matched.has(card.word)) return;
-
-    const next = [...flipped, id];
-    setFlipped(next);
-    if (card.kind === 'audio') speakWord(card.word);
-
-    if (next.length === 2) {
-      const [first, second] = next.map((cardId) => cards.find((candidate) => candidate.id === cardId)!);
-      const isMatch = first.word === second.word && first.kind !== second.kind;
-      if (isMatch) {
-        masterWord(first.word);
-        recordSoundAttempt(first.word, true);
-        playSoundEffect('coin');
-        const nextMatched = new Set(matched);
-        nextMatched.add(first.word);
-        setTimeout(() => {
-          setMatched(nextMatched);
-          setFlipped([]);
-          if (nextMatched.size === selectedWords.length) {
-            playSoundEffect('celebrate');
-            speakFeedback('complete');
-            completeGame(worldId, 'treasure-memory');
-            addCoins(10);
-            setShowCelebration(true);
-          }
-        }, 700);
-      } else {
-        recordSoundAttempt(first.word, false);
-        setTimeout(() => setFlipped([]), 1100);
-      }
+  const flip = (card: MemoryCard, element: Element) => {
+    if (open.length >= 2 || open.includes(card.id) || matched.includes(card.word) || flow.won) return;
+    const next = [...open, card.id];
+    setOpen(next);
+    flow.cancel();
+    if (card.kind === 'audio') void speakWord(card.word);
+    if (next.length < 2) return;
+    const first = cards.find((entry) => entry.id === next[0])!;
+    if (first.word === card.word) {
+      masterWord(card.word);
+      setMatched((current) => [...current, card.word]);
+      setOpen([]);
+      flow.win({ skill: card.word, at: element, say: () => speakWord(card.word) });
+    } else {
+      // Two different kinds is a real try; two of the same kind is just looking.
+      if (first.kind !== card.kind) useGameStore.getState().recordSoundAttempt(first.word, false);
+      setTimeout(() => setOpen([]), 1250);
     }
-  }, [flipped, cards, matched, selectedWords, worldId, completeGame, addCoins, masterWord, recordSoundAttempt]);
-
-  if (selectedWords.length < 4) {
-    return (
-      <GameShell
-        onBack={onComplete}
-        onReplay={replay}
-        round={0}
-        totalRounds={4}
-        progressIcon="💎"
-        bgClassName="from-amber-400/60 to-red-300/50"
-      >
-        <div className="flex-1 flex flex-col items-center justify-center gap-5 text-center px-6">
-          <EleniCharacter pose="excited" size={140} />
-          <p className="text-3xl font-bold font-[Fredoka] text-amber-900">Map the heart words first!</p>
-          <p className="text-xl font-[Fredoka] text-amber-900/80">Then this treasure game will use only words you already learned.</p>
-        </div>
-      </GameShell>
-    );
-  }
+  };
 
   return (
-    <GameShell
-      complete={showCelebration}
-      onBack={onComplete}
-      onReplay={replay}
-      round={matched.size}
-      totalRounds={selectedWords.length}
-      progressIcon="💎"
-      bgClassName="from-amber-400/60 to-red-300/50"
-    >
-      <div className="flex-1 flex flex-col items-center justify-between py-2">
-        <div className="flex flex-col items-center">
-          <EleniCharacter pose={matched.size === selectedWords.length ? 'celebrating' : 'excited'} size={116} />
-          <p className="text-amber-900 font-[Fredoka] font-bold text-2xl text-center">
-            Match each word to a sound card!
-          </p>
-        </div>
-
-        <div className="grid grid-cols-4 gap-3 max-w-lg w-full px-1">
+    <GameShell {...flow.shell} onReplay={() => { void speak(PROMPT); }} words={session.items} onBack={onComplete}>
+      <Scene className="!px-3">
+        <div className="grid w-full max-w-lg grid-cols-4 gap-2.5">
           {cards.map((card) => {
-            const isUp = flipped.includes(card.id) || matched.has(card.word);
-            const isMatched = matched.has(card.word);
+            const done = matched.includes(card.word);
+            const up = open.includes(card.id) || done;
             return (
-              <motion.button
+              <button
                 key={card.id}
+                type="button"
                 data-testid="treasure-memory-card"
                 data-card-kind={card.kind}
-                onClick={() => handleFlip(card.id)}
-                disabled={isUp}
-                aria-label={isUp && card.kind === 'print' ? 'Printed word card' : isUp ? 'Sound card' : 'Hidden treasure card'}
-                whileTap={{ scale: 0.93 }}
-                animate={{ rotateY: isUp ? 0 : 180, scale: isMatched ? 0.96 : 1 }}
-                transition={{ duration: 0.35 }}
-                style={{ transformStyle: 'preserve-3d' }}
-                className={`h-[110px] rounded-2xl shadow-xl flex items-center justify-center press-3d transition-colors ${
-                  isMatched
-                    ? 'bg-yellow-200 ring-4 ring-yellow-400'
-                    : isUp
-                      ? 'bg-white'
-                      : 'bg-gradient-to-br from-amber-500 to-red-400'
-                }`}
+                aria-label={up ? (card.kind === 'print' ? card.word : 'Sound card') : 'Hidden treasure card'}
+                disabled={up}
+                onClick={(event) => flip(card, event.currentTarget)}
+                className="relative aspect-[3/4] w-full [perspective:600px]"
               >
-                {isUp ? (
-                  card.kind === 'print' ? (
-                    <span className="text-4xl font-bold font-[Fredoka] text-gray-800 lowercase">{card.word}</span>
-                  ) : (
-                    <span className="text-5xl" aria-hidden="true">🔊</span>
-                  )
-                ) : (
-                  <span className="text-4xl" aria-hidden="true">🪙</span>
-                )}
-              </motion.button>
+                <motion.span
+                  initial={false}
+                  animate={{ rotateY: up ? 180 : 0, scale: done ? 0.94 : 1 }}
+                  transition={{ duration: 0.38, ease: 'easeOut' }}
+                  className="absolute inset-0 [transform-style:preserve-3d]"
+                >
+                  <span className="absolute inset-0 grid place-items-center rounded-2xl border-4 border-[#FFD77A] bg-[#B3352B] text-[#FFD77A] shadow-[0_6px_0_#7E1F18] [backface-visibility:hidden]">
+                    <span className="absolute inset-1.5 rounded-xl border-2 border-dashed border-[#FFD77A]/60" />
+                    <StarIcon size={38} />
+                  </span>
+                  <span className={`absolute inset-0 grid place-items-center rounded-2xl border-4 shadow-[0_6px_0_#D3A85C] [backface-visibility:hidden] [transform:rotateY(180deg)] ${done ? 'border-[#3BB273] bg-[#EAFBEF]' : 'border-[#FFD77A] bg-[#FFF8E6]'}`}>
+                    {card.kind === 'print' || done
+                      ? <span className="font-display text-[clamp(1.55rem,7.4vw,2.7rem)] font-bold text-[var(--ink)]">{card.word}</span>
+                      : <span className="text-[var(--accent)]"><SpeakerIcon size={44} /></span>}
+                  </span>
+                </motion.span>
+              </button>
             );
           })}
         </div>
-
-        <div className="flex gap-3 bg-white/60 rounded-2xl px-5 py-2 shadow-inner min-h-[52px] items-center">
-          {selectedWords.map((word) => (
-            <span
-              key={word}
-              className={`text-xl font-bold font-[Fredoka] lowercase px-3 py-1 rounded-xl ${
-                matched.has(word) ? 'bg-yellow-200 text-amber-800' : 'bg-white/40 text-transparent'
-              }`}
-            >
-              {matched.has(word) ? word : '···'}
-            </span>
-          ))}
+      </Scene>
+      <Tray className="!pb-0 !pt-3">
+        <div className="flex items-end justify-center gap-4">
+          <EleniCharacter pose={flow.mood} size="clamp(130px, 35vw, 210px)" />
+          <div className="mb-8 grid grid-cols-2 gap-2" aria-hidden="true">
+            {session.items.map((word) => (
+              <span key={word} className={`grid h-11 min-w-[3.6rem] place-items-center rounded-full px-3 font-display text-xl font-bold ${matched.includes(word) ? 'bg-[#FFD77A] text-[#5A2A10]' : 'bg-white/20 text-transparent'}`}>{matched.includes(word) ? word : '·'}</span>
+            ))}
+          </div>
         </div>
-      </div>
-
-      <CelebrationOverlay show={showCelebration} message="Treasure found!" onComplete={onComplete} />
+      </Tray>
     </GameShell>
   );
 }

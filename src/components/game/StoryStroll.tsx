@@ -1,185 +1,92 @@
 'use client';
 
-import { useState, useCallback, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
+import { useMemo, useState } from 'react';
 import EleniCharacter from '@/components/eleni/EleniCharacter';
-import CelebrationOverlay from '@/components/ui/CelebrationOverlay';
+import { PictureTile, RoundEntrance, Scene, Tray } from '@/components/game/kit/parts';
+import SentenceReader, { ReadItButton } from '@/components/game/kit/SentenceReader';
+import { tileState, useGameFlow } from '@/components/game/kit/useGameFlow';
 import GameShell from '@/components/ui/GameShell';
-import WordCard from '@/components/ui/WordCard';
-import PressButton from '@/components/ui/PressButton';
-import { useGameStore } from '@/lib/store';
-import { speak, speakFeedback } from '@/lib/speech';
-import { useGameSpeech, useWrongAttempts } from '@/lib/useGameSpeech';
-import { playSoundEffect } from '@/lib/audio';
 import { getStories } from '@/content/registry';
 import type { StoryRound } from '@/content/types';
 import { buildChoiceSet, getBalancedAnswerIndex } from '@/lib/roundSelector';
+import { speak, speakWord } from '@/lib/speech';
+import { useGameStore } from '@/lib/store';
 import { useContentSession } from '@/lib/useContentSession';
 
 const storyId = (story: StoryRound) => story.id;
 const textId = (text: string) => text;
 
-interface Props {
-  worldId: number;
-  onComplete: () => void;
-}
+interface Props { worldId: number; onComplete: () => void }
 
-type Phase = 'read' | 'answer' | 'won';
-
+/** A walk along the boardwalk: each signpost is a sentence to read. */
 export default function StoryStroll({ worldId, onComplete }: Props) {
-  const [round, setRound] = useState(0);
-  const [phase, setPhase] = useState<Phase>('read');
-  const [wrongPick, setWrongPick] = useState<string | null>(null);
-  const [choices, setChoices] = useState<string[]>([]);
-  const [showCelebration, setShowCelebration] = useState(false);
-  const enabledContentPackIds = useGameStore((state) => state.enabledContentPackIds);
-  const storyPool = useMemo(() => getStories(enabledContentPackIds), [enabledContentPackIds]);
+  const packs = useGameStore((state) => state.enabledContentPackIds);
+  const storyPool = useMemo(() => getStories(packs), [packs]);
   const session = useContentSession({ gameId: 'story-stroll', candidates: storyPool, count: 6, getId: storyId });
-  const rounds = session.items;
-  const { completeGame, addCoins, incrementStreak, resetStreak, recordSoundAttempt } = useGameStore();
-
-  const current = rounds[round];
-  const isLast = round >= rounds.length - 1;
-
-  useEffect(() => {
-    setPhase('read');
-    setWrongPick(null);
-    setChoices(buildChoiceSet(current.correct, current.options, {
-      count: current.options.length,
-      seed: `${session.seed}:${current.id}:choices`,
-      answerIndex: getBalancedAnswerIndex(round, current.options.length, session.seed),
+  const rounds = useMemo(() => session.items.map((story, index) => ({
+    ...story,
+    choices: buildChoiceSet(story.correct, story.options, {
+      count: story.options.length,
+      seed: `${session.seed}:${story.id}:choices`,
+      answerIndex: getBalancedAnswerIndex(index, story.options.length, session.seed),
       getId: textId,
-    }));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [round]);
-
-  const { replay } = useGameSpeech(
-    phase === 'read' ? 'Read the sentence!' : phase === 'answer' ? current.question : null,
-    [round, phase],
-  );
-
-  const { shouldReveal, recordWrong } = useWrongAttempts(round, 2);
-
-  const advance = useCallback(() => {
-    if (isLast) {
-      completeGame(worldId, 'story-stroll');
-      addCoins(12);
-      setShowCelebration(true);
-    } else {
-      setRound((r) => r + 1);
-    }
-  }, [isLast, worldId, completeGame, addCoins]);
-
-  useEffect(() => {
-    if (shouldReveal && phase === 'answer') {
-      (async () => {
-        recordSoundAttempt('sentences', false);
-        await speak(current.correct);
-        setPhase('won');
-        await new Promise((r) => setTimeout(r, 1100));
-        advance();
-      })();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shouldReveal, phase]);
-
-  const startAnswer = useCallback(() => {
-    setPhase('answer');
-  }, []);
-
-  const pick = useCallback(
-    (opt: string) => {
-      if (phase !== 'answer') return;
-      if (opt === current.correct) {
-        recordSoundAttempt('sentences', true);
-        incrementStreak();
-        playSoundEffect('coin');
-        setPhase('won');
-        (async () => {
-          await speak(opt);
-          await speakFeedback(isLast ? 'complete' : 'correct');
-          await new Promise((r) => setTimeout(r, 700));
-          advance();
-        })();
-      } else {
-        recordSoundAttempt('sentences', false);
-        recordWrong();
-        resetStreak();
-        playSoundEffect('wrong');
-        setWrongPick(opt);
-        (async () => {
-          await speak(current.question); // re-ask
-          setWrongPick(null);
-        })();
-      }
-    },
-    [phase, current, isLast, advance, incrementStreak, resetStreak, recordWrong, recordSoundAttempt],
-  );
+    }),
+  })), [session]);
+  const [asked, setAsked] = useState(-1);
+  const [readThrough, setReadThrough] = useState(-1);
+  const flow = useGameFlow({
+    worldId, gameId: 'story-stroll', total: rounds.length, coins: 12, promptKey: asked,
+    prompt: (round) => [{ say: asked === round ? rounds[round].question : 'Read the sentence!' }],
+  });
+  const current = rounds[flow.round];
+  const step = flow.won ? flow.round + 1 : flow.round;
 
   return (
-    <GameShell
-      complete={showCelebration}
-      onBack={onComplete}
-      onReplay={replay}
-      round={round}
-      totalRounds={rounds.length}
-      progressIcon="🛶"
-      bgClassName="from-cyan-300/60 to-green-300/50"
-    >
-      <div className="flex-1 flex flex-col items-center justify-between py-2">
-        {/* Leni + prompt */}
-        <div className="flex flex-col items-center">
-          <EleniCharacter pose={phase === 'won' ? 'celebrating' : 'excited'} size={118} />
-          <p className="text-cyan-900 font-[Fredoka] font-bold text-2xl text-center px-3">
-            {phase === 'read' ? 'Read the sign!' : phase === 'answer' ? 'Now answer the question!' : 'Great reading!'}
-          </p>
-        </div>
-
-        {/* The river sign with the sentence + picture revealed on win */}
-        <div className="flex flex-col items-center gap-2">
-          <div className="bg-amber-50 border-8 border-amber-700 rounded-3xl px-7 py-6 shadow-xl max-w-lg">
-            <span className="text-4xl font-bold font-[Fredoka] text-gray-800 leading-snug">{current.text}</span>
+    <GameShell {...flow.shell} words={rounds.map((round) => round.correct)} onBack={onComplete}>
+      <Scene className="!justify-end !px-0">
+        <RoundEntrance id={flow.round} className="relative z-10 mb-[-10px] mt-auto w-[92%] max-w-xl">
+          <div className="rounded-[1.5rem] border-[9px] border-[#8B5A2B] bg-[#FFF8E3] px-3 py-6 shadow-[0_14px_24px_rgba(0,0,0,0.3)]">
+            <SentenceReader sentence={current.text} onReadThrough={() => setReadThrough(flow.round)} />
           </div>
-          {phase === 'won' && (
-            <motion.div initial={{ scale: 0 }} animate={{ scale: 1 }} className="bg-white rounded-3xl p-2 shadow-xl">
-              <WordCard word={current.correct} size={104} />
-            </motion.div>
-          )}
-        </div>
-
-        {/* Read-it gate, then the answer options */}
-        {phase === 'read' ? (
-          <PressButton
-            onClick={startAnswer}
-            className="bg-gradient-to-br from-cyan-500 to-green-500 text-white px-10 py-5 rounded-full text-2xl font-[Fredoka]"
+          <div aria-hidden="true" className="mx-auto flex w-[62%] justify-between">
+            <span className="h-24 w-5 rounded-b bg-[#7A4C22]" /><span className="h-24 w-5 rounded-b bg-[#7A4C22]" />
+          </div>
+        </RoundEntrance>
+        {/* The boardwalk. She takes one stretch of it with every story. */}
+        <div className="relative w-full">
+          <motion.div
+            className="relative z-20 w-fit"
+            initial={false}
+            animate={{ left: `${(step / Math.max(1, rounds.length)) * 62}%`, y: flow.won ? [0, -14, 0, -12, 0] : 0 }}
+            transition={{ duration: 0.95, ease: 'easeInOut' }}
           >
-            ✋ I read it!
-          </PressButton>
+            <EleniCharacter pose={flow.mood} size="clamp(120px, 34vw, 200px)" className="-mb-3" />
+          </motion.div>
+          <div aria-hidden="true" className="h-9 w-full border-t-[7px] border-[#E0B071] bg-[repeating-linear-gradient(90deg,#C48A4A_0_44px,#8B5A2B_44px_48px)]" />
+        </div>
+      </Scene>
+      <Tray>
+        {asked !== flow.round ? (
+          <ReadItButton ready={readThrough === flow.round} onClick={() => setAsked(flow.round)} />
         ) : (
-          <div className="flex gap-3 flex-wrap justify-center">
-            {choices.map((opt) => {
-              const highlight = (phase === 'won' || shouldReveal) && opt === current.correct;
-              return (
-                <motion.button
-                  key={`${round}-${opt}`}
-                  data-testid="story-picture-choice"
-                  onClick={() => pick(opt)}
-                  disabled={phase !== 'answer'}
-                  animate={wrongPick === opt ? { x: [-8, 8, -8, 8, 0] } : {}}
-                  whileTap={{ scale: 0.92 }}
-                  className={`p-3 rounded-3xl shadow-xl bg-white press-3d transition-all ${
-                    highlight ? 'ring-4 ring-green-400 animate-hint-pulse scale-105' : ''
-                  }`}
-                >
-                  <WordCard word={opt} size={96} />
-                </motion.button>
-              );
-            })}
-          </div>
+          <RoundEntrance id={`${flow.round}-answers`} className="grid grid-cols-3 gap-3">
+            {current.choices.map((option) => (
+              <PictureTile
+                key={option}
+                word={option}
+                data-testid="story-picture-choice"
+                state={tileState(flow, option, option === current.correct)}
+                disabled={flow.won}
+                onClick={(event) => {
+                  if (option === current.correct) flow.win({ skill: 'sentences', at: event.currentTarget, say: () => speakWord(option) });
+                  else flow.miss({ key: option, skill: 'sentences', say: () => speak(current.question) });
+                }}
+              />
+            ))}
+          </RoundEntrance>
         )}
-      </div>
-
-      <CelebrationOverlay show={showCelebration} message="Story explorer!" onComplete={onComplete} />
+      </Tray>
     </GameShell>
   );
 }

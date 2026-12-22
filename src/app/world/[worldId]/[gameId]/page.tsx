@@ -1,10 +1,13 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { motion } from 'framer-motion';
 import { WORLDS } from '@/lib/constants';
-import { WORLD_BACKGROUNDS } from '@/lib/worldBackgrounds';
+import WorldBackdrop from '@/components/fx/WorldBackdrop';
+import EleniCharacter from '@/components/eleni/EleniCharacter';
+import { BackIcon, GearIcon, HomeIcon } from '@/components/ui/Icons';
+import { GAME_ART, worldArt } from '@/lib/gameArt';
+import { themeVars } from '@/lib/worldTheme';
 import { useHydrated } from '@/lib/useHydrated';
 import { useGameStore } from '@/lib/store';
 import MusicToggle from '@/components/ui/MusicToggle';
@@ -40,7 +43,7 @@ import BeachDetective from '@/components/game/BeachDetective';
 import PostcardWriter from '@/components/game/PostcardWriter';
 import BossLevel from '@/components/game/BossLevel';
 import GameWrapper from '@/components/game/GameWrapper';
-import { WorldProvider } from '@/lib/WorldContext';
+import { WorldProvider, type NextStop } from '@/lib/WorldContext';
 import { ALPHABET_PHONEMES } from '@/content/progression';
 import { REQUIRED_DIGRAPHS, REQUIRED_HEART_WORDS } from '@/content/learningIntegrity';
 
@@ -98,7 +101,6 @@ export default function GamePage() {
   const gameId = params.gameId as string;
 
   const world = WORLDS.find((w) => w.id === worldId);
-  const game = world?.games.find((g) => g.id === gameId) || world?.bossGame;
 
   useEffect(() => {
     setCurrentWorld(worldId);
@@ -108,14 +110,41 @@ export default function GamePage() {
     router.push(`/world/${worldId}`);
   };
 
+  // The end of one game opens straight into the next, so play never stalls.
+  const completedGames = useGameStore((s) => s.worldProgress[worldId]?.gamesCompleted);
+  const freePlay = useGameStore((s) => s.freePlay);
+  const next = useMemo<NextStop | undefined>(() => {
+    if (!world) return undefined;
+    const open = (id: string, name: string): NextStop => ({
+      picture: GAME_ART[id], label: name, go: () => router.push(`/world/${worldId}/${id}`),
+    });
+    const index = world.games.findIndex((entry) => entry.id === gameId);
+    if (index === -1) {
+      const nextWorld = WORLDS.find((entry) => entry.id === worldId + 1);
+      return nextWorld && {
+        picture: worldArt(nextWorld.id), label: nextWorld.name, go: () => router.push(`/world/${nextWorld.id}`),
+      };
+    }
+    const following = world.games[index + 1];
+    if (following) return open(following.id, following.name);
+    const unfinished = world.games.find((entry) => entry.id !== gameId && !completedGames?.includes(entry.id));
+    return unfinished && !freePlay
+      ? open(unfinished.id, unfinished.name)
+      : open(world.bossGame.id, world.bossGame.name);
+  }, [completedGames, freePlay, gameId, router, world, worldId]);
+
   if (!hydrated) {
-    return <div className={`min-h-screen bg-gradient-to-b ${world?.bgGradient || 'from-pink-300 to-purple-300'}`} />;
+    return <div className="min-h-[100dvh]" style={{ ...themeVars(world ? worldId : 1), background: 'var(--tray)' }} />;
   }
 
   const GameComponent = GAME_COMPONENTS[gameId];
 
   if (!GameComponent) {
-    return <ComingSoon worldId={worldId} gameName={game?.name || gameId} onBack={handleComplete} />;
+    return (
+      <SignPost worldId={world ? worldId : 1} title="This path is still being built!" onBack={() => router.push(world ? `/world/${worldId}` : '/')}>
+        <button type="button" onClick={() => router.push(world ? `/world/${worldId}` : '/')} className="chunky chunky-accent min-h-[4.4rem] w-full px-5 text-xl">Back to the map</button>
+      </SignPost>
+    );
   }
 
   const needsDigraphs = worldId >= 6 || (worldId === 5 && gameId !== 'digraph-discovery');
@@ -147,77 +176,33 @@ export default function GamePage() {
     };
     const missingLabels = missingSounds.map((phoneme) => phoneme === 'th-voiced' ? 'buzzy th' : phoneme);
     return (
-      <div className={`min-h-screen bg-gradient-to-b ${world?.bgGradient || 'from-red-300 to-amber-200'} flex items-center justify-center px-6`}>
-        <div className="bg-white/95 rounded-3xl p-8 shadow-xl text-center max-w-md">
-          <span className="text-6xl block mb-4">🌱</span>
-          <h2 className="text-3xl font-bold font-[Fredoka] text-emerald-700 mb-3">Practice a few more sounds first!</h2>
-          <p className="text-lg text-gray-700 font-[Nunito] mb-3">
-            This game will only use sounds and heart words that have already been taught. {destinationName} has the next practice you need.
-          </p>
-          <p className="text-base text-gray-500 font-[Nunito] mb-6">
-            Still to practice: {[...missingLabels, ...missingHeartWords].join(', ')}
-          </p>
-          {needsAlphabetPack && (
-            <p className="text-base text-amber-700 font-bold font-[Nunito] mb-4">
-              Alphabet Adventure is off. Turn it back on to practice these letters.
-            </p>
-          )}
-          <button
-            onClick={handlePrerequisite}
-            className="game-button bg-gradient-to-r from-emerald-500 to-teal-500 text-white px-8 py-4 rounded-full shadow-lg mx-auto"
-          >
-            {needsAlphabetPack ? 'Turn on Alphabet Adventure' : `Go to ${destinationName}`}
-          </button>
-        </div>
-      </div>
+      <SignPost worldId={worldId} title="Practice a few more sounds first!" onBack={handleComplete}>
+        <p>This game will only use sounds and heart words that have already been taught. {destinationName} has the next practice you need.</p>
+        <p className="mt-2 font-bold">Still to practice: {[...missingLabels, ...missingHeartWords].join(', ')}</p>
+        {needsAlphabetPack && <p className="mt-2 font-bold text-[#B4530A]">Alphabet Adventure is off. Turn it back on to practice these letters.</p>}
+        <button type="button" onClick={handlePrerequisite} className="chunky chunky-accent mt-6 min-h-[4.4rem] w-full px-5 text-xl leading-tight">
+          {needsAlphabetPack ? 'Turn on Alphabet Adventure' : `Go to ${destinationName}`}
+        </button>
+      </SignPost>
     );
   }
 
-  const bgImage = WORLD_BACKGROUNDS[worldId];
-
   return (
-    <WorldProvider worldId={worldId}>
-      <div className="min-h-screen relative overflow-hidden">
-        {bgImage && (
-          <div className="absolute inset-0 z-0 pointer-events-none">
-            <img
-              src={bgImage}
-              alt=""
-              className="absolute inset-0 w-full h-full object-cover opacity-45 blur-[2px]"
-              onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
-            />
-            <div className="absolute inset-0 bg-gradient-to-b from-black/5 via-transparent to-black/10" />
-          </div>
-        )}
-        <div className="relative z-10 min-h-screen">
-          {/* Floating controls */}
-          <div className="fixed top-5 right-5 z-50 flex items-center gap-2">
-            <MusicToggle className="w-10 h-10 text-lg bg-white/40 backdrop-blur-sm" />
-            <motion.button
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              transition={{ delay: 0.5 }}
-              whileTap={{ scale: 0.9 }}
-              onClick={() => router.push('/parent')}
-              className="w-10 h-10 rounded-full bg-white/40 backdrop-blur-sm flex items-center justify-center text-lg shadow-md"
-              aria-label="Settings"
-            >
-              ⚙️
-            </motion.button>
-            <motion.button
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              transition={{ delay: 0.5 }}
-              whileTap={{ scale: 0.9 }}
-              onClick={() => router.push('/')}
-              className="w-12 h-12 rounded-full bg-white/40 backdrop-blur-sm flex items-center justify-center text-xl shadow-md"
-              aria-label="Home"
-            >
-              🏠
-            </motion.button>
+    <WorldProvider worldId={worldId} gameId={gameId} next={next}>
+      <div className="relative min-h-[100dvh] overflow-hidden" style={themeVars(worldId)}>
+        <WorldBackdrop worldId={worldId} />
+        <div className="relative z-10">
+          <div className="absolute right-3 top-[max(env(safe-area-inset-top),0.75rem)] z-50 flex items-center gap-2">
+            <MusicToggle className="h-11 w-11" />
+            <button type="button" onClick={() => router.push('/parent')} className="hud-button h-11 w-11" aria-label="Settings">
+              <GearIcon size={24} />
+            </button>
+            <button type="button" onClick={() => router.push('/')} className="hud-button h-11 w-11" aria-label="Home">
+              <HomeIcon size={24} />
+            </button>
           </div>
           <GameWrapper gameId={gameId}>
-            <GameComponent worldId={worldId} onComplete={handleComplete} />
+            <GameComponent key={gameId} worldId={worldId} onComplete={handleComplete} />
           </GameWrapper>
         </div>
       </div>
@@ -225,27 +210,21 @@ export default function GamePage() {
   );
 }
 
-function ComingSoon({ worldId, gameName, onBack }: { worldId: number; gameName: string; onBack: () => void }) {
-  const world = WORLDS.find((w) => w.id === worldId);
-
+/** A friendly stop in the road: Eleni holds up what to do instead. */
+function SignPost({ worldId, title, onBack, children }: { worldId: number; title: string; onBack: () => void; children: React.ReactNode }) {
   return (
-    <div className={`min-h-screen bg-gradient-to-b ${world?.bgGradient || 'from-pink-300 to-purple-300'} flex flex-col items-center justify-center px-6`}>
-      <div className="bg-white/90 rounded-3xl p-8 shadow-xl text-center max-w-sm">
-        <span className="text-6xl block mb-4">🚧</span>
-        <h2 className="text-2xl font-bold font-[Fredoka] text-purple-600 mb-2">
-          Coming Soon!
-        </h2>
-        <p className="text-gray-500 font-[Nunito] mb-6">
-          {gameName} is being built.
-        </p>
-        <button
-          onClick={onBack}
-          className="game-button bg-gradient-to-r from-pink-500 to-purple-500 text-white px-8 py-4 rounded-full shadow-lg mx-auto"
-        >
-          <span className="text-2xl">◀</span>
-          <span>Back</span>
+    <WorldProvider worldId={worldId} gameId="signpost">
+      <div className="relative flex min-h-[100dvh] flex-col items-center justify-center overflow-hidden px-5 py-20" style={themeVars(worldId)}>
+        <WorldBackdrop worldId={worldId} />
+        <button type="button" onClick={onBack} aria-label="Back" className="hud-button absolute left-3 top-[max(env(safe-area-inset-top),0.75rem)] z-20 h-12 w-12">
+          <BackIcon size={26} />
         </button>
+        <EleniCharacter pose="waving" size="clamp(150px, 42vw, 220px)" className="z-10 -mb-3" shadow={false} />
+        <div className="relative z-10 w-full max-w-md rounded-[2rem] bg-[var(--tile)] px-6 pb-7 pt-6 text-center text-base text-[var(--ink)] shadow-[0_10px_0_var(--tile-edge),0_22px_34px_rgba(0,0,0,0.3)]">
+          <h2 className="mb-3 font-display text-[1.7rem] font-bold leading-tight">{title}</h2>
+          {children}
+        </div>
       </div>
-    </div>
+    </WorldProvider>
   );
 }

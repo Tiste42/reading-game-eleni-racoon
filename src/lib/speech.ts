@@ -10,6 +10,7 @@ import {
 } from './audio';
 import { shouldUseNativeMediaAudio } from './audioPlatform';
 import { useGameStore } from './store';
+import { PHONEME_WINDOW } from '@/content/phonemeTiming';
 import { CONTENT_AUDIO_WORDS, CONTENT_NARRATION_SLUGS, CONTENT_SYLLABLE_CLIPS } from '@/content/registry';
 
 // The parent "Voice Volume" slider — applied to every spoken clip.
@@ -409,6 +410,15 @@ const KNOWN_NARRATION_SLUGS = new Set([
 ]);
 
 /**
+ * The letter-sound recordings carry up to 0.8s of room noise before the voice.
+ * Play only the voiced part so a tap answers instantly. Files stay untouched.
+ */
+function voiceWindow(path: string): readonly [number, number] | undefined {
+  const match = /^phonemes\/([a-z-]+)\.mp3$/.exec(path);
+  return match ? PHONEME_WINDOW[match[1]] : undefined;
+}
+
+/**
  * Play a static .mp3 file from /public/audio/ via Howler.
  * Cancels any previously playing speech sound.
  * If the file is missing/broken and fallbackText is given, speaks the
@@ -417,6 +427,7 @@ const KNOWN_NARRATION_SLUGS = new Set([
  */
 async function playStatic(path: string, fallbackText?: string): Promise<void> {
   if (!voiceIsEnabled()) return;
+  const clip = voiceWindow(path);
 
   const thisGen = ++speakGeneration;
 
@@ -434,7 +445,7 @@ async function playStatic(path: string, fallbackText?: string): Promise<void> {
   duckMusic();
   if (shouldUseNativeMediaAudio()) {
     try {
-      await playNativeAudio(`/audio/${path}`, 'speech', { waitForEnd: true });
+      await playNativeAudio(`/audio/${path}`, 'speech', { waitForEnd: true, clip });
     } catch (error) {
       console.warn(`[speech] native playback failed: /audio/${path}`, error);
       if (fallbackText && thisGen === speakGeneration) {
@@ -459,12 +470,13 @@ async function playStatic(path: string, fallbackText?: string): Promise<void> {
       format: ['mp3'], // querystring hides the extension from Howler
       html5: false,
       volume: voiceVolume(),
+      ...(clip ? { sprite: { voice: [clip[0] * 1000, (clip[1] - clip[0]) * 1000] as [number, number] } } : {}),
       onend: () => finish(),
       // Resolve on stop too — an interrupted clip must not leave callers
       // awaiting forever (that froze speech sequences mid-game).
       onstop: () => finish(),
       onloaderror: () => {
-        console.warn(`[speech] missing audio file: /audio/${path}`);
+        if (thisGen === speakGeneration) console.warn(`[speech] missing audio file: /audio/${path}`);
         if (fallbackText && thisGen === speakGeneration) {
           cleanup();
           browserSpeak(fallbackText).then(resolve);
@@ -505,7 +517,7 @@ async function playStatic(path: string, fallbackText?: string): Promise<void> {
     }
 
     currentSpeechHowl = sound;
-    sound.play();
+    sound.play(clip ? 'voice' : undefined);
   }).finally(() => unduckMusic());
 }
 

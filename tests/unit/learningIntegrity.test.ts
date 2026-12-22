@@ -9,10 +9,12 @@ import {
   buildPrintAudioCards,
   canAutomaticallyRevealAnswer,
 } from '../../src/content/learningIntegrity';
-import { getStories } from '../../src/content/registry';
+import { rhymePrompt } from '../../src/components/game/kit/rhymePrompt';
+import { buildRhymeCandidates } from '../../src/content/earlyRoundBuilders';
+import { getRhymeFamilies, getStories } from '../../src/content/registry';
 import { hasChildIdentifiablePicture } from '../../src/content/pictureQuality';
 import {
-  BEACH_COMPREHENSION_ROUNDS,
+  BEACH_SCENE_ROUNDS,
   CONNECTED_COMPREHENSION_ROUNDS,
   MANATEE_COMPREHENSION_ROUNDS,
   WORLD_5_BOSS_SENTENCES,
@@ -169,7 +171,7 @@ test('authored pools exceed a visit and later games use saved rotation history',
   assert.ok(WORLD_1_BOSS_CHALLENGES.length > 6);
   assert.ok(CONNECTED_COMPREHENSION_ROUNDS.length > 6);
   assert.ok(MANATEE_COMPREHENSION_ROUNDS.length > 5);
-  assert.ok(BEACH_COMPREHENSION_ROUNDS.length > 5);
+  assert.ok(BEACH_SCENE_ROUNDS.length > 5);
   assert.ok(WORLD_5_BOSS_SENTENCES.length > 6);
   assert.ok(WORLD_6_BOSS_SENTENCES.length > 6);
   assert.ok(HEART_WORDS.length > 5);
@@ -199,4 +201,23 @@ test('authored pools exceed a visit and later games use saved rotation history',
     assert.ok(fs.statSync(path.join(root, narration)).size > 1_000, narration);
   }
   assert.ok(digraph.includes('selectBalancedRounds'));
+});
+
+test('rhyme questions use whole recordings and their example never gives the answer', () => {
+  const ending = (word: string) => word.replace(/^[^aeiou]+/, '');
+  for (const { target, match, distractors } of buildRhymeCandidates(getRhymeFamilies(['alphabet-adventure']))) {
+    for (const example of [true, false]) {
+      const parts = rhymePrompt(target, [match, ...distractors], example);
+      const spoken = parts.flatMap((part) => ('say' in part ? [part.say] : []));
+      assert.equal(spoken.length, example ? 2 : 1, target);
+      for (const text of spoken) {
+        const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+        assert.ok(
+          fs.existsSync(path.join(root, `public/audio/narration/inst-${slug}.mp3`)) || fs.existsSync(path.join(root, `public/audio/words/${slug}.mp3`)),
+          `no recording for "${text}"`,
+        );
+      }
+      if (example) assert.notEqual(ending(spoken[0].split(' ')[0]), ending(match), `${target}: ${spoken[0]}`);
+    }
+  }
 });

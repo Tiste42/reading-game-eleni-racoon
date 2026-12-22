@@ -5,8 +5,10 @@ import { useRouter } from 'next/navigation';
 import { motion } from 'framer-motion';
 import { useGameStore } from '@/lib/store';
 import { WORLDS } from '@/lib/constants';
+import { ALPHABET_PHONEMES, CORE_FOUNDATION_PHONEMES } from '@/content/progression';
 import { OPTIONAL_CONTENT_PACKS } from '@/content/registry';
 import { shouldUseNativeMediaAudio } from '@/lib/audioPlatform';
+import { BackIcon } from '@/components/ui/Icons';
 import { startBackgroundMusic, stopBackgroundMusic } from '@/lib/audio';
 
 export default function ParentDashboard() {
@@ -16,6 +18,8 @@ export default function ParentDashboard() {
     currentWorld,
     coins,
     masteredPhonemes,
+    taughtPhonemes,
+    setPhonemeKnown,
     masteredWords,
     soundStats,
     sessionHistory,
@@ -64,9 +68,10 @@ export default function ParentDashboard() {
         <div className="flex items-center justify-between mb-6">
           <button
             onClick={() => router.push('/')}
-            className="w-12 h-12 rounded-full bg-gray-200 flex items-center justify-center text-xl"
+            aria-label="Back"
+            className="w-12 h-12 rounded-full bg-gray-200 text-gray-700 flex items-center justify-center"
           >
-            {'<'}
+            <BackIcon size={26} />
           </button>
           <h1 className="text-xl font-bold font-[Fredoka] text-gray-700">
             Parent Dashboard
@@ -87,6 +92,34 @@ export default function ParentDashboard() {
           <div className="bg-white rounded-2xl p-4 text-center shadow-sm">
             <p className="text-2xl font-bold text-pink-500">{coins}</p>
             <p className="text-xs text-gray-500">Coins</p>
+          </div>
+        </div>
+
+        {/* Letter sounds she knows: this is what decides which words she blends */}
+        <div className="bg-white rounded-2xl p-5 shadow-sm mb-4">
+          <h2 className="font-bold text-gray-700 mb-1">Letter sounds she knows</h2>
+          <p className="text-sm text-gray-500 mb-3">
+            Tap the sounds she already knows. Words made from these sounds join the blending games straight away.
+            Sound Spotter turns on new ones as she meets them.
+          </p>
+          <div className="grid grid-cols-7 gap-2">
+            {ALPHABET_PHONEMES.map((letter) => {
+              const core = (CORE_FOUNDATION_PHONEMES as readonly string[]).includes(letter);
+              const known = core || taughtPhonemes.includes(letter);
+              return (
+                <button
+                  key={letter}
+                  type="button"
+                  disabled={core}
+                  aria-pressed={known}
+                  aria-label={`Knows the sound of ${letter}`}
+                  onClick={() => setPhonemeKnown(letter, !known)}
+                  className={`h-11 rounded-xl font-[Fredoka] text-xl font-bold ${core ? 'bg-emerald-700 text-white' : known ? 'bg-emerald-500 text-white' : 'bg-gray-100 text-gray-500'}`}
+                >
+                  {letter}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -345,7 +378,7 @@ function ToggleRow({
         onClick={onToggle}
         aria-label={`Toggle ${label}`}
         aria-pressed={enabled}
-        className={`w-14 h-8 rounded-full transition-colors relative ${
+        className={`w-14 h-8 shrink-0 rounded-full transition-colors relative ${
           enabled ? 'bg-green-400' : 'bg-gray-300'
         }`}
       >

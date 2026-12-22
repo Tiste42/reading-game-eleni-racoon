@@ -29,6 +29,9 @@ const textOnlyBlend = (text: string, letters: string[], includeInitial = true) =
   includeInitial ? [...earlyPractice] : [],
 );
 
+/** These belong to the core pack; the rest of the swap words live in this one. */
+const CORE_WORDS = new Set<string>(['pan', 'pen', 'ten', 'pin']);
+
 /**
  * Default-on but removable. It expands the early worlds without replacing a
  * single mechanic. Letter Intro rotates through all 26 letters; initial-sound
@@ -47,7 +50,7 @@ export const ALPHABET_ADVENTURE_PACK: ContentPack = {
   words: [
     initial('ball', 'b'),
     initial('bird', 'b'),
-    initial('bus', 'b'),
+    blend('bus', ['b', 'u', 's']),
     initial('banana', 'b'),
     blend('cap', ['c', 'a', 'p']),
     initial('car', 'c'),
@@ -63,7 +66,8 @@ export const ALPHABET_ADVENTURE_PACK: ContentPack = {
     blend('hen', ['h', 'e', 'n']),
     textOnlyBlend('hog', ['h', 'o', 'g']),
     blend('hut', ['h', 'u', 't']),
-    blend('jet', ['j', 'e', 't']),
+    // The jet picture gets called a plane, so it is read, never spelled from the picture.
+    word('jet', ['j', 'e', 't'].map((letter) => unit(letter)), [...earlyPractice, 'blend-to-picture']),
     blend('jug', ['j', 'u', 'g']),
     textOnlyBlend('jog', ['j', 'o', 'g']),
     initial('kite', 'k'),
@@ -91,6 +95,12 @@ export const ALPHABET_ADVENTURE_PACK: ContentPack = {
 
     // Familiar concrete CVCs become available for World 3 only while this
     // pack is enabled. Duplicating their media records keeps core removable.
+    blend('sun', ['s', 'u', 'n'], false),
+    blend('pig', ['p', 'i', 'g'], false),
+    blend('nut', ['n', 'u', 't'], false),
+    blend('top', ['t', 'o', 'p'], false),
+    // "Hug" is easy to recognise once read, but hard to name from the picture.
+    word('hug', ['h', 'u', 'g'].map((letter) => unit(letter)), ['blend-to-picture']),
     blend('cat', ['c', 'a', 't']),
     blend('hat', ['h', 'a', 't']),
     blend('bat', ['b', 'a', 't']),
@@ -168,7 +178,19 @@ export const ALPHABET_ADVENTURE_PACK: ContentPack = {
     { id: 'alphabet:syllable-octopus', word: 'octopus', syllables: 3, spokenSyllables: 'oc... to... pus' },
     { id: 'alphabet:syllable-umbrella', word: 'umbrella', syllables: 3, spokenSyllables: 'um... brel... la' },
   ],
-  wordChains: [],
+  wordChains: ([
+    ['cat', 'bat', 0, 'n'], ['bat', 'hat', 0, 'l'], ['cat', 'can', 2, 'p'], ['can', 'van', 0, 't'],
+    ['van', 'fan', 0, 's'], ['fan', 'pan', 0, 'd'], ['pan', 'pen', 1, 'i'], ['pen', 'hen', 0, 'b'],
+    ['hen', 'ten', 0, 'm'], ['map', 'cap', 0, 'l'], ['cap', 'cup', 1, 'o'], ['hat', 'hut', 1, 'o'],
+    ['hut', 'nut', 0, 'c'], ['mug', 'rug', 0, 'b'], ['rug', 'jug', 0, 'd'], ['run', 'sun', 0, 'b'],
+    ['pin', 'pig', 2, 't'],
+  ] as const).map(([from, to, index, other]) => ({
+    id: `alphabet:${from}-${to}`,
+    fromWordId: `${CORE_WORDS.has(from) ? 'core' : 'alphabet-adventure'}:${from}`,
+    toWordId: `${CORE_WORDS.has(to) ? 'core' : 'alphabet-adventure'}:${to}`,
+    changedUnitIndex: index,
+    distractorUnits: [unit(other)],
+  })),
   stories: [],
   postcards: [],
 };

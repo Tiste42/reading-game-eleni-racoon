@@ -1,216 +1,83 @@
 'use client';
 
-import { useState, useCallback, useEffect, useMemo } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import EleniCharacter from '@/components/eleni/EleniCharacter';
-import CelebrationOverlay from '@/components/ui/CelebrationOverlay';
+import { RoundEntrance, Scene, Tray, WordTile } from '@/components/game/kit/parts';
+import { tileState, useGameFlow } from '@/components/game/kit/useGameFlow';
+import { useWordRounds } from '@/components/game/kit/useWordRounds';
 import GameShell from '@/components/ui/GameShell';
 import WordCard from '@/components/ui/WordCard';
+import { speakWord } from '@/lib/speech';
 import { useGameStore } from '@/lib/store';
-import { speakPhoneme, speakWord, speakFeedback, speakReveal } from '@/lib/speech';
-import { useGameSpeech, useWrongAttempts } from '@/lib/useGameSpeech';
-import { playSoundEffect } from '@/lib/audio';
-import { getWordsForActivity } from '@/content/registry';
-import type { ContentWord } from '@/content/types';
-import { buildChoiceSet, getBalancedAnswerIndex } from '@/lib/roundSelector';
-import { useContentSession } from '@/lib/useContentSession';
-import { getPracticedPhonemes } from '@/content/progression';
-import { canSharePictureChoices } from '@/content/pictureConflicts';
-import { isReadyForWordChallenge, readingContrastScore } from '@/lib/learningChallenge';
 
-const wordId = (entry: ContentWord) => entry.id;
+interface Props { worldId: number; onComplete: () => void }
 
-interface Props {
-  worldId: number;
-  onComplete: () => void;
-}
+const TILE_ART = ['#1C7FB8', '#F2A33A', '#D8472F', '#2A9D8F', '#E9C046', '#8B4FA3'];
 
-type Phase = 'read' | 'won';
-
+/** Read three words, find the one for the picture, uncover the mystery mosaic. */
 export default function PlazaPuzzle({ worldId, onComplete }: Props) {
-  const [round, setRound] = useState(0);
-  const [phase, setPhase] = useState<Phase>('read');
-  const [choices, setChoices] = useState<ContentWord[]>([]);
-  const [wrongPick, setWrongPick] = useState<string | null>(null);
-  const [solvedWords, setSolvedWords] = useState<string[]>([]);
-  const [showCelebration, setShowCelebration] = useState(false);
-  const enabledContentPackIds = useGameStore((state) => state.enabledContentPackIds);
-  const taughtPhonemes = useGameStore((state) => state.taughtPhonemes);
-  const practicedPhonemes = useMemo(() => getPracticedPhonemes(enabledContentPackIds, taughtPhonemes), [enabledContentPackIds, taughtPhonemes]);
-  const pool = useMemo(() => getWordsForActivity(enabledContentPackIds, 'picture-to-build', practicedPhonemes), [enabledContentPackIds, practicedPhonemes]);
-  const session = useContentSession({ gameId: 'plaza-puzzle', historyKey: 'world3-blending-words', candidates: pool, count: 6, getId: wordId });
-  const pieces = session.items;
-  const { completeGame, addCoins, masterWord, incrementStreak, resetStreak, recordSoundAttempt } = useGameStore();
-
-  const entry = pieces[round];
-  const word = entry.text;
-  const isLast = round >= pieces.length - 1;
-
-  useEffect(() => {
-    setPhase('read');
-    setWrongPick(null);
-    setChoices(buildChoiceSet(entry, pool, {
-      count: 3,
-      seed: `${session.seed}:${entry.id}:choices`,
-      answerIndex: getBalancedAnswerIndex(round, 3, session.seed),
-      getId: wordId,
-      canUseDistractor: (answer, distractor) => canSharePictureChoices(answer.text, distractor.text),
-      distractorScore: isReadyForWordChallenge(useGameStore.getState().soundStats[word])
-        ? (answer, distractor) => readingContrastScore(answer.text, distractor.text)
-        : undefined,
-    }));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [round]);
-
-  const { replay } = useGameSpeech(
-    phase === 'read' ? 'Which word matches the picture? Read the words!' : null,
-    [round, phase],
-  );
-
-  const { shouldReveal, recordWrong } = useWrongAttempts(round, 2);
-
-  // Sound a word out letter-by-letter with the human phonemes (full playback)
-  const soundOut = useCallback(async (choice: ContentWord) => {
-    for (let i = 0; i < choice.units.length; i++) {
-      await speakPhoneme(choice.units[i].phonemeId);
-      if (i < choice.units.length - 1) await new Promise((r) => setTimeout(r, 120));
-    }
-  }, []);
-
-  const advance = useCallback(() => {
-    if (isLast) {
-      completeGame(worldId, 'plaza-puzzle');
-      addCoins(10);
-      setShowCelebration(true);
-    } else {
-      setRound((r) => r + 1);
-    }
-  }, [isLast, worldId, completeGame, addCoins]);
-
-  // Two wrong reads → Leni models the answer, the tile still gets placed
-  useEffect(() => {
-    if (shouldReveal && phase === 'read') {
-      (async () => {
-        recordSoundAttempt(word, false);
-        await speakReveal(word);
-        setPhase('won');
-        setSolvedWords((s) => [...s, word]);
-        await new Promise((r) => setTimeout(r, 1100));
-        advance();
-      })();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shouldReveal, phase]);
-
-  const pickWord = useCallback(
-    (choice: ContentWord) => {
-      if (phase !== 'read') return;
-      if (choice.id === entry.id) {
-        recordSoundAttempt(word, true);
-        incrementStreak();
-        masterWord(word);
-        playSoundEffect('coin');
-        setPhase('won');
-        setSolvedWords((s) => [...s, word]);
-        (async () => {
-          await speakWord(word);
-          await speakFeedback(isLast ? 'complete' : 'correct');
-          await new Promise((r) => setTimeout(r, 700));
-          advance();
-        })();
-      } else {
-        recordSoundAttempt(word, false);
-        recordWrong();
-        resetStreak();
-        playSoundEffect('wrong');
-        setWrongPick(choice.id);
-        // Helpful re-teach: sound out the word she tapped so she hears it
-        // doesn't match the picture, then let her try again
-        (async () => {
-          await soundOut(choice);
-          await speakWord(choice.text);
-          setWrongPick(null);
-        })();
-      }
-    },
-    [phase, entry.id, word, isLast, advance, incrementStreak, masterWord, resetStreak, recordWrong, recordSoundAttempt, soundOut],
-  );
+  const { rounds, words } = useWordRounds({ gameId: 'plaza-puzzle', activity: 'picture-to-build', count: 6 });
+  const masterWord = useGameStore((state) => state.masterWord);
+  const flow = useGameFlow({
+    worldId, gameId: 'plaza-puzzle', total: rounds.length, coins: 10,
+    prompt: [{ say: 'Which word matches the picture? Read the words!' }],
+  });
+  const { entry, choices } = rounds[flow.round];
+  const uncovered = flow.won ? flow.round + 1 : flow.round;
 
   return (
-    <GameShell
-      complete={showCelebration}
-      onBack={onComplete}
-      onReplay={replay}
-      round={round}
-      totalRounds={pieces.length}
-      progressIcon="🧩"
-      bgClassName="from-amber-400/60 to-orange-300/50"
-    >
-      <div className="flex-1 flex flex-col items-center justify-between py-2">
-        {/* Leni + prompt */}
-        <div className="flex flex-col items-center">
-          <EleniCharacter pose={phase === 'won' ? 'celebrating' : 'excited'} size={120} />
-          <p className="text-amber-900 font-[Fredoka] font-bold text-2xl text-center">
-            {phase === 'won' ? 'Puzzle piece earned!' : 'Which word matches the picture?'}
-          </p>
-        </div>
-
-        {/* The BIG picture she must match */}
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={round}
-            data-testid="plaza-target-picture"
-            initial={{ scale: 0.5, opacity: 0 }}
-            animate={{ scale: 1, opacity: 1 }}
-            exit={{ scale: 0.5, opacity: 0 }}
-            className="bg-white rounded-3xl p-4 shadow-xl"
-          >
-            <WordCard word={word} size={170} />
-          </motion.div>
-        </AnimatePresence>
-
-        {/* The word choices — SHE reads these */}
-        <div className="grid grid-cols-3 gap-2 w-full max-w-md">
-          {choices.map((choice) => {
-            const isAnswer = choice.id === entry.id;
-            const highlight = (phase === 'won' || shouldReveal) && isAnswer;
-            return (
-              <motion.button
-                key={choice.id}
-                onClick={() => pickWord(choice)}
-                disabled={phase !== 'read'}
-                animate={wrongPick === choice.id ? { x: [-8, 8, -8, 8, 0] } : {}}
-                whileTap={{ scale: 0.92 }}
-                className={`min-w-0 px-1 sm:px-4 py-5 rounded-3xl shadow-xl bg-white press-3d transition-all ${
-                  highlight ? 'ring-4 ring-green-400 animate-hint-pulse scale-105' : ''
-                }`}
+    <GameShell {...flow.shell} words={words} onBack={onComplete}>
+      <Scene className="gap-4 !pt-3">
+        <div data-testid="plaza-mosaic" className="relative aspect-[3/2] w-[min(58vw,20rem,40vh)] overflow-hidden rounded-[1.2rem] border-[6px] border-[#FFF1D0] bg-[#FFF1D0] shadow-[0_8px_0_#D3A867,0_16px_26px_rgba(0,0,0,0.3)]">
+          <img src="/images/art/backgrounds/bg-spain.webp" alt="" className="absolute inset-0 h-full w-full object-cover" />
+          <img src="/images/art/companions/companion-dolphin.webp" alt="" className="absolute bottom-0 left-[18%] h-[92%] object-contain" />
+          <div className="absolute inset-0 grid grid-cols-3 grid-rows-2">
+            {rounds.map((_, index) => (
+              <motion.span
+                key={index}
+                aria-hidden="true"
+                initial={false}
+                animate={index < uncovered ? { rotateY: 180, scale: 0.4, opacity: 0 } : { rotateY: 0, scale: 1, opacity: 1 }}
+                transition={{ duration: 0.6, ease: 'easeIn', delay: index < uncovered ? 0.25 : 0 }}
+                className="grid min-h-0 place-items-center border-2 border-[#FFF1D0]"
+                style={{ background: TILE_ART[index % TILE_ART.length] }}
               >
-                <span className="text-2xl sm:text-4xl font-bold font-[Fredoka] text-gray-800 lowercase">{choice.text}</span>
-              </motion.button>
-            );
-          })}
+                <svg viewBox="0 0 40 40" className="h-[74%] w-[74%]">
+                  <path d="M20 3 25 15l12 5-12 5-5 12-5-12L3 20l12-5Z" fill="#FFF1D0" opacity="0.85" />
+                  <circle cx="20" cy="20" r="5" fill={TILE_ART[(index + 2) % TILE_ART.length]} />
+                </svg>
+              </motion.span>
+            ))}
+          </div>
         </div>
-
-        {/* Mosaic strip: solved pieces fill in */}
-        <div data-testid="plaza-mosaic" className="grid grid-cols-6 gap-1 w-full max-w-md bg-white/50 rounded-2xl px-2 py-2 shadow-inner">
-          {pieces.map((piece, i) => (
-            <div
-              key={i}
-              className={`min-w-0 aspect-square rounded-xl flex items-center justify-center ${
-                solvedWords.includes(piece.text) ? 'bg-amber-200' : 'bg-white/40 border-2 border-dashed border-amber-300'
-              }`}
-            >
-              {solvedWords.includes(piece.text) && (
-                <motion.span initial={{ scale: 0 }} animate={{ scale: 1 }}>
-                  <WordCard word={piece.text} size={32} />
-                </motion.span>
-              )}
-            </div>
+        <RoundEntrance id={flow.round} className="mt-auto flex w-full items-end justify-center gap-3">
+          <EleniCharacter pose={flow.mood} size="clamp(104px, 30vw, 180px)" className="-mb-2" />
+          <div data-testid="plaza-target-picture" className="bubble bubble-left mb-5 grid h-[clamp(120px,36vw,180px)] w-[clamp(120px,36vw,180px)] place-items-center p-3">
+            <WordCard word={entry.text} size="fill" />
+          </div>
+        </RoundEntrance>
+      </Scene>
+      <Tray>
+        <RoundEntrance id={flow.round} className="grid grid-cols-3 gap-3">
+          {choices.map((choice) => (
+            <WordTile
+              key={choice.id}
+              word={choice.text}
+              state={tileState(flow, choice.id, choice.id === entry.id)}
+              disabled={flow.won}
+              onClick={(event) => {
+                if (choice.id === entry.id) {
+                  masterWord(entry.text);
+                  flow.win({ skill: entry.text, at: event.currentTarget, say: () => speakWord(entry.text) });
+                } else {
+                  // Hear the word she chose; the picture shows it does not fit.
+                  flow.miss({ key: choice.id, skill: entry.text, say: () => speakWord(choice.text) });
+                }
+              }}
+            />
           ))}
-        </div>
-      </div>
-
-      <CelebrationOverlay show={showCelebration} message="Puzzle complete!" onComplete={onComplete} />
+        </RoundEntrance>
+      </Tray>
     </GameShell>
   );
 }

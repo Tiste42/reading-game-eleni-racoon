@@ -72,7 +72,7 @@ export function stopNativeAudio(channel: NativeAudioChannel): void {
 export function playNativeAudio(
   path: string,
   channel: NativeAudioChannel,
-  options: { loop?: boolean; waitForEnd?: boolean } = {},
+  options: { loop?: boolean; waitForEnd?: boolean; clip?: readonly [number, number] } = {},
 ): Promise<void> {
   if (typeof Audio === 'undefined') return Promise.resolve();
   if (channel !== 'music' && !soundIsEnabled()) return Promise.resolve();
@@ -91,6 +91,7 @@ export function playNativeAudio(
     let settled = false;
     const cleanup = () => {
       element.removeEventListener('ended', onEnded);
+      element.removeEventListener('timeupdate', onTime);
       element.removeEventListener('error', onError);
       if (state.finishPending === finish) state.finishPending = undefined;
     };
@@ -101,6 +102,13 @@ export function playNativeAudio(
       resolve();
     };
     const onEnded = () => finish();
+    // Optional [start, end] window: skip the silent lead-in, stop after the voice.
+    const { clip } = options;
+    const onTime = () => {
+      if (!clip || element.currentTime < clip[1]) return;
+      element.pause();
+      finish();
+    };
     const onError = () => {
       if (settled) return;
       settled = true;
@@ -111,9 +119,13 @@ export function playNativeAudio(
     state.finishPending = finish;
     element.addEventListener('ended', onEnded);
     element.addEventListener('error', onError);
+    if (clip) element.addEventListener('timeupdate', onTime);
 
     element.play().then(() => {
       audioUnlocked = true;
+      if (clip && !settled && element.currentTime < clip[0]) {
+        try { element.currentTime = clip[0]; } catch { /* plays from the start */ }
+      }
       if (!options.waitForEnd) finish();
     }).catch((error) => {
       if (settled) return;

@@ -1,179 +1,86 @@
 'use client';
 
-import { useState, useCallback, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import EleniCharacter from '@/components/eleni/EleniCharacter';
-import CelebrationOverlay from '@/components/ui/CelebrationOverlay';
+import { useMemo, useState } from 'react';
+import { RoundEntrance, Tray } from '@/components/game/kit/parts';
+import SentenceReader, { ReadItButton } from '@/components/game/kit/SentenceReader';
+import { tileState, useGameFlow } from '@/components/game/kit/useGameFlow';
 import GameShell from '@/components/ui/GameShell';
-import PressButton from '@/components/ui/PressButton';
 import WordCard from '@/components/ui/WordCard';
-import { useGameStore } from '@/lib/store';
-import { speak, speakWord, speakFeedback } from '@/lib/speech';
-import { useGameSpeech, useWrongAttempts } from '@/lib/useGameSpeech';
-import { playSoundEffect } from '@/lib/audio';
 import { MANATEE_COMPREHENSION_ROUNDS } from '@/content/connectedText';
+import { shuffleSeeded } from '@/lib/roundSelector';
+import { speak, speakWord } from '@/lib/speech';
 import { useContentSession } from '@/lib/useContentSession';
 
 const manateeRoundId = (candidate: (typeof MANATEE_COMPREHENSION_ROUNDS)[number]) => `${candidate.sentence}:${candidate.question}`;
+const SPOTS = ['left-[4%] top-[8%]', 'left-[37%] top-[0%]', 'right-[4%] top-[8%]'];
 
-function shuffle<T>(arr: T[]): T[] {
-  return [...arr].sort(() => Math.random() - 0.5);
-}
+interface Props { worldId: number; onComplete: () => void }
 
-interface Props {
-  worldId: number;
-  onComplete: () => void;
-}
-
-type Phase = 'read' | 'answer' | 'won';
-
+/** Underwater rescue: the clue says what is in the way. Tap it to lift it out. */
 export default function ManateeRescue({ worldId, onComplete }: Props) {
-  const [round, setRound] = useState(0);
-  const [phase, setPhase] = useState<Phase>('read');
-  const [wrongPick, setWrongPick] = useState<string | null>(null);
-  const [choices, setChoices] = useState<string[]>([]);
-  const [showCelebration, setShowCelebration] = useState(false);
-  const session = useContentSession({
-    gameId: 'manatee-rescue',
-    candidates: MANATEE_COMPREHENSION_ROUNDS,
-    count: 5,
-    getId: manateeRoundId,
+  const session = useContentSession({ gameId: 'manatee-rescue', candidates: MANATEE_COMPREHENSION_ROUNDS, count: 5, getId: manateeRoundId });
+  const rounds = useMemo(() => session.items.map((item, index) => ({
+    ...item, choices: shuffleSeeded(item.options, `${session.seed}:floating:${index}`),
+  })), [session]);
+  const [asked, setAsked] = useState(-1);
+  const [readThrough, setReadThrough] = useState(-1);
+  const flow = useGameFlow({
+    worldId, gameId: 'manatee-rescue', total: rounds.length, coins: 12, promptKey: asked,
+    prompt: (round) => [{ say: asked === round ? rounds[round].question : 'Read the clue!' }],
   });
-  const rounds = session.items;
-  const { completeGame, addCoins, incrementStreak, resetStreak, recordSoundAttempt } = useGameStore();
-
-  const current = rounds[round];
-  const isLast = round >= rounds.length - 1;
-
-  useEffect(() => {
-    setPhase('read');
-    setWrongPick(null);
-    setChoices(shuffle([...current.options]));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [round]);
-
-  const { replay } = useGameSpeech(
-    phase === 'read' ? 'Read the clue!' : phase === 'answer' ? current.question : null,
-    [round, phase],
-  );
-
-  const { shouldReveal, recordWrong } = useWrongAttempts(round, 2);
-
-  const advance = useCallback(() => {
-    if (isLast) {
-      completeGame(worldId, 'manatee-rescue');
-      addCoins(12);
-      setShowCelebration(true);
-    } else {
-      setRound((value) => value + 1);
-    }
-  }, [isLast, worldId, completeGame, addCoins]);
-
-  useEffect(() => {
-    if (shouldReveal && phase === 'answer') {
-      (async () => {
-        recordSoundAttempt('sentences', false);
-        setPhase('won');
-        await new Promise((resolve) => setTimeout(resolve, 1100));
-        advance();
-      })();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shouldReveal, phase]);
-
-  const pick = useCallback((word: string) => {
-    if (phase !== 'answer') return;
-    if (word === current.correct) {
-      recordSoundAttempt('sentences', true);
-      incrementStreak();
-      playSoundEffect('coin');
-      setPhase('won');
-      (async () => {
-        await speakWord(word);
-        await speakFeedback(isLast ? 'complete' : 'correct');
-        await new Promise((resolve) => setTimeout(resolve, 700));
-        advance();
-      })();
-    } else {
-      recordSoundAttempt('sentences', false);
-      recordWrong();
-      resetStreak();
-      playSoundEffect('wrong');
-      setWrongPick(word);
-      (async () => {
-        await speak(current.question);
-        setWrongPick(null);
-      })();
-    }
-  }, [phase, current, isLast, advance, incrementStreak, resetStreak, recordWrong, recordSoundAttempt]);
+  const current = rounds[flow.round];
+  const open = asked === flow.round;
 
   return (
-    <GameShell
-      complete={showCelebration}
-      onBack={onComplete}
-      onReplay={replay}
-      round={round}
-      totalRounds={rounds.length}
-      progressIcon="🌊"
-      bgClassName="from-cyan-300/60 to-blue-300/50"
-    >
-      <div className="flex-1 flex flex-col items-center justify-between py-2">
-        <div className="flex flex-col items-center">
-          <div className="flex items-end gap-1">
-            <EleniCharacter pose={phase === 'won' ? 'celebrating' : 'excited'} size={110} />
-            <motion.img
-              src="/images/generated/items/manatee.png"
-              alt="manatee"
-              width={120}
-              height={120}
-              draggable={false}
-              animate={phase === 'won' ? { y: [0, -14, 0], rotate: [0, 10, -10, 0] } : { y: [0, -4, 0] }}
-              transition={{ duration: phase === 'won' ? 0.6 : 2.2, repeat: Infinity }}
-              className="w-28 h-28 object-contain select-none"
-            />
-          </div>
-          <p className="text-cyan-900 font-[Fredoka] font-bold text-2xl text-center px-3">
-            {phase === 'won' ? 'You saved the manatee!' : 'The manatee needs help!'}
-          </p>
+    <GameShell {...flow.shell} words={rounds.map((round) => round.correct)} onBack={onComplete}>
+      <section className="relative mx-auto mt-3 flex w-full max-w-3xl flex-1 overflow-hidden">
+        <div aria-hidden="true" className="absolute inset-0 top-6 bg-[linear-gradient(180deg,rgba(72,205,214,0.78),rgba(9,84,122,0.94))]" />
+        <svg aria-hidden="true" viewBox="0 0 400 30" preserveAspectRatio="none" className="absolute inset-x-0 top-0 h-8 w-full"><path className="sea" d="M0 30 V16 Q25 4 50 16 T100 16 T150 16 T200 16 T250 16 T300 16 T350 16 T400 16 V30Z" fill="rgba(72,205,214,0.78)" /></svg>
+        <svg aria-hidden="true" viewBox="0 0 400 90" preserveAspectRatio="none" className="absolute inset-x-0 bottom-0 h-20 w-full">
+          <path d="M0 90 V52 Q90 26 190 50 T400 40 V90Z" fill="#E8CB8C" />
+          <path d="M34 60 Q24 30 38 6 M50 62 Q60 34 48 12 M352 54 Q342 26 356 2 M368 56 Q380 30 366 8" stroke="#2C9C77" strokeWidth="9" fill="none" strokeLinecap="round" />
+        </svg>
+        <motion.img
+          src="/images/art/companions/companion-manatee.webp"
+          alt=""
+          draggable={false}
+          animate={flow.won ? { y: [0, -46, -10], rotate: [0, -10, 6, 0], scale: [1, 1.1, 1] } : flow.mood === 'oops' ? { rotate: [0, -5, 5, 0], y: 0 } : { y: [0, -9, 0], rotate: 0 }}
+          transition={flow.won ? { duration: 1.1 } : flow.mood === 'oops' ? { duration: 0.4 } : { duration: 4.2, repeat: Infinity, ease: 'easeInOut' }}
+          className="absolute bottom-[7%] left-1/2 -ml-[min(36vw,10.5rem)] w-[min(72vw,21rem)] select-none drop-shadow-[0_14px_14px_rgba(0,30,50,0.4)]"
+        />
+        <RoundEntrance id={`${flow.round}-${open}`} className="absolute inset-x-0 top-[8%] h-[48%]">
+          {open && current.choices.map((option, index) => {
+            const state = tileState(flow, option, option === current.correct);
+            return (
+              <button
+                key={option}
+                type="button"
+                aria-label={option}
+                data-state={state}
+                disabled={flow.won}
+                onClick={(event) => {
+                  if (option === current.correct) flow.win({ skill: 'sentences', at: event.currentTarget, say: () => speakWord(option) });
+                  else flow.miss({ key: option, skill: 'sentences', say: () => speak(current.question) });
+                }}
+                className={`absolute ${SPOTS[index]} grid aspect-square w-[27%] max-w-[10rem] place-items-center rounded-full border-4 border-white/70 bg-[radial-gradient(circle_at_32%_26%,rgba(255,255,255,0.95),rgba(214,246,255,0.62)_60%)] p-[4.5%] shadow-[0_8px_18px_rgba(0,40,70,0.35)] ${state === 'wrong' ? 'shake' : ''} ${state === 'quiet' ? 'opacity-40' : ''}`}
+              >
+                <motion.span animate={state === 'right' ? { y: -230, scale: 0.7, opacity: 0 } : { y: 0 }} transition={{ duration: 0.8, ease: 'easeIn', delay: 0.15 }} className="h-full w-full">
+                  <WordCard word={option} size="fill" />
+                </motion.span>
+              </button>
+            );
+          })}
+        </RoundEntrance>
+      </section>
+      <Tray className="!pt-5">
+        <RoundEntrance id={flow.round} className="rounded-[1.4rem] bg-[#FFFDF3] px-2 py-4 shadow-[0_7px_0_#C9BE93]">
+          <SentenceReader sentence={current.sentence} size="md" onReadThrough={() => setReadThrough(flow.round)} />
+        </RoundEntrance>
+        <div className="mt-5 h-[5.2rem]">
+          {!open && <ReadItButton ready={readThrough === flow.round} onClick={() => setAsked(flow.round)} />}
         </div>
-
-        <div className="bg-white rounded-3xl px-7 py-6 shadow-xl max-w-lg">
-          <span className="text-4xl font-bold font-[Fredoka] text-gray-800 leading-snug">{current.sentence}</span>
-        </div>
-
-        {phase === 'read' ? (
-          <PressButton
-            onClick={() => { setPhase('answer'); }}
-            className="bg-gradient-to-br from-cyan-500 to-blue-500 text-white px-10 py-5 rounded-full text-2xl font-[Fredoka]"
-          >
-            ✋ I read it!
-          </PressButton>
-        ) : (
-          <div className="grid grid-cols-3 gap-3 w-full max-w-md mx-auto px-1">
-            {choices.map((word) => {
-              const highlight = (phase === 'won' || shouldReveal) && word === current.correct;
-              return (
-                <motion.button
-                  key={`${round}-${word}`}
-                  data-testid="manatee-picture-choice"
-                  onClick={() => pick(word)}
-                  disabled={phase !== 'answer'}
-                  aria-label="Picture choice"
-                  animate={wrongPick === word ? { x: [-8, 8, -8, 8, 0] } : {}}
-                  whileTap={{ scale: 0.92 }}
-                  className={`rounded-3xl p-2 shadow-xl bg-white press-3d flex items-center justify-center transition-all ${
-                    highlight ? 'ring-4 ring-green-400 scale-105' : ''
-                  }`}
-                >
-                  <WordCard word={word} size={96} />
-                </motion.button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      <CelebrationOverlay show={showCelebration} message="Manatee hero!" onComplete={onComplete} />
+      </Tray>
     </GameShell>
   );
 }

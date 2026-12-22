@@ -1,293 +1,133 @@
 'use client';
 
-import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { motion } from 'framer-motion';
+import { useEffect, useMemo, useState } from 'react';
 import EleniCharacter from '@/components/eleni/EleniCharacter';
-import CelebrationOverlay from '@/components/ui/CelebrationOverlay';
+import Draggable from '@/components/game/kit/Draggable';
+import { Scene, Tray } from '@/components/game/kit/parts';
+import { useGameFlow } from '@/components/game/kit/useGameFlow';
 import GameShell from '@/components/ui/GameShell';
 import WordCard from '@/components/ui/WordCard';
-import PressButton from '@/components/ui/PressButton';
-import { useGameStore } from '@/lib/store';
-import { speakPhoneme, speakWord, speakFeedback, speakReveal } from '@/lib/speech';
-import { useComposedSpeech, useWrongAttempts } from '@/lib/useGameSpeech';
-import { playSoundEffect } from '@/lib/audio';
-import { getInitialSoundGroups, type ResolvedSoundGroup } from '@/content/registry';
 import { getPracticedPhonemes } from '@/content/progression';
+import { getInitialSoundGroups, type ResolvedSoundGroup } from '@/content/registry';
 import { shuffleSeeded } from '@/lib/roundSelector';
+import { speakPhoneme, speakWord } from '@/lib/speech';
+import { useGameStore } from '@/lib/store';
 import { useContentSession } from '@/lib/useContentSession';
 
-interface SortItem {
-  word: string;
-  letter: string;
-}
-
-interface SortRound {
-  letters: [string, string];
-  items: SortItem[];
-}
-
-interface SortCandidate {
-  id: string;
-  groups: [ResolvedSoundGroup, ResolvedSoundGroup];
-}
+interface SortCandidate { id: string; groups: [ResolvedSoundGroup, ResolvedSoundGroup] }
 
 const SAFE_PAIRINGS = [['s', 't'], ['p', 'n'], ['e', 'l'], ['b', 'm'], ['c', 'f'], ['d', 'r'], ['h', 'j']] as const;
 const candidateId = (candidate: SortCandidate) => candidate.id;
+const BASKETS = [{ body: '#E2558F', rim: '#FFC2DA' }, { body: '#4C9AD6', rim: '#CBE6FA' }];
 
-interface FlyState {
-  dx: number;
-  dy: number;
-  basketIdx: number;
-}
+interface Props { worldId: number; onComplete: () => void }
 
-interface Props {
-  worldId: number;
-  onComplete: () => void;
-}
-
-type Phase = 'play' | 'model';
-
+/** One picture at a time, two letter baskets. Drag it to the letter it starts with. */
 export default function SoundSort({ worldId, onComplete }: Props) {
-  const [round, setRound] = useState(0);
-  const [itemIdx, setItemIdx] = useState(0);
-  const [phase, setPhase] = useState<Phase>('play');
-  const [flying, setFlying] = useState<FlyState | null>(null);
-  const [wrongBasket, setWrongBasket] = useState<number | null>(null);
-  const [bounce, setBounce] = useState<{ idx: number; key: number } | null>(null);
-  const [showCelebration, setShowCelebration] = useState(false);
-  const enabledContentPackIds = useGameStore((state) => state.enabledContentPackIds);
-  const taughtPhonemes = useGameStore((state) => state.taughtPhonemes);
-  const practicedPhonemes = useMemo(
-    () => getPracticedPhonemes(enabledContentPackIds, taughtPhonemes),
-    [enabledContentPackIds, taughtPhonemes],
-  );
-  const groups = useMemo(
-    () => getInitialSoundGroups(enabledContentPackIds, practicedPhonemes),
-    [enabledContentPackIds, practicedPhonemes],
-  );
-  const candidates = useMemo(() => {
+  const packs = useGameStore((state) => state.enabledContentPackIds);
+  const taught = useGameStore((state) => state.taughtPhonemes);
+  const practiced = useMemo(() => getPracticedPhonemes(packs, taught), [packs, taught]);
+  const groups = useMemo(() => getInitialSoundGroups(packs, practiced), [packs, practiced]);
+  const candidates = useMemo<SortCandidate[]>(() => {
     const byLetter = new Map(groups.map((group) => [group.letter, group]));
     return SAFE_PAIRINGS.flatMap(([left, right]) => {
-      const leftGroup = byLetter.get(left);
-      const rightGroup = byLetter.get(right);
-      return leftGroup && rightGroup && leftGroup.words.length >= 2 && rightGroup.words.length >= 2
-        ? [{ id: `${left}-${right}`, groups: [leftGroup, rightGroup] as [ResolvedSoundGroup, ResolvedSoundGroup] }]
-        : [];
+      const a = byLetter.get(left);
+      const b = byLetter.get(right);
+      return a && b && a.words.length >= 2 && b.words.length >= 2 ? [{ id: `${left}-${right}`, groups: [a, b] as [ResolvedSoundGroup, ResolvedSoundGroup] }] : [];
     });
   }, [groups]);
   const session = useContentSession({ gameId: 'sound-sort', candidates, count: 3, getId: candidateId });
-  const [rounds] = useState<SortRound[]>(() => session.items.map((candidate) => ({
-    letters: [candidate.groups[0].letter, candidate.groups[1].letter],
-    items: shuffleSeeded(candidate.groups.flatMap((group) =>
-      shuffleSeeded(group.words, `${session.seed}:${candidate.id}:${group.id}`).slice(0, 2).map((word) => ({
-        word: word.text,
-        letter: group.letter,
-      })),
+  const [rounds] = useState(() => session.items.map((candidate) => ({
+    letters: candidate.groups.map((group) => ({ letter: group.letter, phonemeId: group.phonemeId })),
+    items: shuffleSeeded(candidate.groups.flatMap((group, side) =>
+      shuffleSeeded(group.words, `${session.seed}:${candidate.id}:${group.id}`).slice(0, 2).map((word) => ({ word: word.text, side })),
     ), `${session.seed}:${candidate.id}:items`),
   })));
-  const itemRef = useRef<HTMLDivElement>(null);
-  const basketRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const { completeGame, addCoins, incrementStreak, resetStreak, masterPhoneme, recordSoundAttempt } = useGameStore();
+  const masterPhoneme = useGameStore((state) => state.masterPhoneme);
+  const [index, setIndex] = useState(0);
+  const [over, setOver] = useState<string | null>(null);
 
-  const current = rounds[round];
-  const item = current.items[itemIdx];
-  const totalItems = rounds.reduce((n, r) => n + r.items.length, 0);
-  const sortedCount = rounds.slice(0, round).reduce((n, r) => n + r.items.length, 0) + itemIdx;
-  const isLastItem = sortedCount >= totalItems - 1;
-
-  useEffect(() => {
-    setPhase('play');
-    setWrongBasket(null);
-  }, [round, itemIdx]);
-
-  // Instruction (real recorded line) + the item word (real recorded word audio)
-  const { replay } = useComposedSpeech(
-    [
-      { say: 'What letter does it start with?' },
-      { pause: 200 },
-      { options: [item.word] },
+  const flow = useGameFlow({
+    worldId, gameId: 'sound-sort', total: rounds.length, coins: 8, promptKey: index,
+    prompt: (round) => [
+      ...(index === 0 ? [{ say: 'What letter does it start with?' }, { pause: 120 }] : []),
+      { say: rounds[round].items[Math.min(index, rounds[round].items.length - 1)].word },
     ],
-    [round, itemIdx],
-  );
+  });
+  const current = rounds[flow.round];
+  const item = current.items[Math.min(index, current.items.length - 1)];
+  const sorted = current.items.slice(0, flow.won ? current.items.length : index);
 
-  const { shouldReveal, recordWrong } = useWrongAttempts(`${round}-${itemIdx}`, 2);
+  useEffect(() => setIndex(0), [flow.round]);
 
-  const advance = useCallback(() => {
-    if (itemIdx < current.items.length - 1) {
-      setItemIdx((i) => i + 1);
-    } else if (round < rounds.length - 1) {
-      setRound((r) => r + 1);
-      setItemIdx(0);
+  const sort = (side: number, element: Element | null) => {
+    if (flow.won) return;
+    const basket = current.letters[side];
+    const own = current.letters[item.side];
+    if (side !== item.side) {
+      // The basket's sound, then her word again: do they start the same?
+      flow.miss({ key: `basket-${side}`, skill: own.phonemeId, say: async () => { await speakPhoneme(basket.phonemeId); await speakWord(item.word); } });
+      return;
+    }
+    masterPhoneme(own.phonemeId);
+    if (index < current.items.length - 1) {
+      flow.step({ skill: own.phonemeId, at: element });
+      setIndex((value) => value + 1);
     } else {
-      completeGame(worldId, 'sound-sort');
-      addCoins(8);
-      setShowCelebration(true);
+      flow.win({ skill: own.phonemeId, at: element, say: () => speakPhoneme(own.phonemeId) });
     }
-  }, [itemIdx, round, current.items.length, rounds.length, worldId, completeGame, addCoins]);
-
-  const flyToBasket = useCallback((basketIdx: number) => {
-    const itemRect = itemRef.current?.getBoundingClientRect();
-    const basketRect = basketRefs.current[basketIdx]?.getBoundingClientRect();
-    const dx =
-      itemRect && basketRect
-        ? basketRect.left + basketRect.width / 2 - (itemRect.left + itemRect.width / 2)
-        : 0;
-    const dy =
-      itemRect && basketRect
-        ? basketRect.top + basketRect.height / 2 - (itemRect.top + itemRect.height / 2)
-        : 220;
-    setFlying({ dx, dy, basketIdx });
-  }, []);
-
-  // Two misses → Leni reveals: "Not quite, the answer is... /s/", highlights the
-  // basket, and the item flies in by itself. Never a dead end.
-  const modeling = useRef(false);
-  useEffect(() => {
-    if (shouldReveal && phase === 'play' && !modeling.current && !flying) {
-      modeling.current = true;
-      setPhase('model');
-      (async () => {
-        recordSoundAttempt(item.letter, false);
-        await speakReveal(item.letter);
-        await speakWord(item.word);
-        flyToBasket(current.letters.indexOf(item.letter));
-      })();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shouldReveal, phase]);
-
-  const handleLanded = useCallback(() => {
-    if (!flying) return;
-    setFlying(null);
-    setBounce({ idx: flying.basketIdx, key: Date.now() });
-    playSoundEffect('coin');
-    if (phase === 'play') {
-      speakFeedback(isLastItem ? 'complete' : 'correct');
-    }
-    modeling.current = false;
-    setTimeout(() => advance(), 400);
-  }, [flying, phase, isLastItem, advance]);
-
-  const tapBasket = useCallback(
-    (basketIdx: number) => {
-      if (phase !== 'play' || flying) return;
-      const basketLetter = current.letters[basketIdx];
-      if (basketLetter === item.letter) {
-        recordSoundAttempt(item.letter, true);
-        incrementStreak();
-        masterPhoneme(item.letter);
-        speakPhoneme(basketLetter);
-        flyToBasket(basketIdx);
-      } else {
-        recordSoundAttempt(item.letter, false);
-        recordWrong();
-        resetStreak();
-        playSoundEffect('wrong');
-        setWrongBasket(basketIdx);
-        // Re-teach: that basket's sound, then the item word so she re-hears its start
-        (async () => {
-          await speakPhoneme(basketLetter);
-          await speakWord(item.word);
-          setWrongBasket(null);
-        })();
-      }
-    },
-    [phase, flying, current.letters, item, flyToBasket, incrementStreak, masterPhoneme, resetStreak, recordWrong, recordSoundAttempt],
-  );
+  };
 
   return (
-    <GameShell
-      complete={showCelebration}
-      onBack={onComplete}
-      onReplay={replay}
-      round={sortedCount}
-      totalRounds={totalItems}
-      progressIcon="🧺"
-      bgClassName="from-purple-400/60 to-pink-300/50"
-    >
-      <div className="flex-1 flex flex-col items-center justify-between py-2">
-        {/* Leni + prompt */}
-        <div className="flex flex-col items-center">
-          <EleniCharacter pose={flying && phase === 'play' ? 'celebrating' : 'excited'} size={120} />
-          <p className="text-purple-900 font-[Fredoka] font-bold text-2xl text-center">
-            What letter does it start with?
-          </p>
+    <GameShell {...flow.shell} onBack={onComplete}>
+      <Scene className="!justify-end">
+        <div className="mb-3 mt-auto flex items-end justify-center gap-2">
+          <EleniCharacter pose={flow.mood} size="clamp(130px, 37vw, 220px)" />
+          {!flow.won && (
+            <motion.div key={item.word} initial={{ y: -180, rotate: -14, opacity: 0 }} animate={{ y: 0, rotate: 0, opacity: 1 }} transition={{ type: 'spring', stiffness: 220, damping: 17 }} className="mb-7 h-[clamp(124px,36vw,190px)] w-[clamp(124px,36vw,190px)]">
+              <Draggable
+                label={`Hear ${item.word}`}
+                className="h-full w-full p-[9%]"
+                onTap={() => speakWord(item.word)}
+                onHover={setOver}
+                onDrop={(zone) => { if (zone?.startsWith('basket-')) sort(Number(zone.slice(7)), document.querySelector(`[data-drop="${zone}"]`)); }}
+              >
+                <WordCard word={item.word} size="fill" />
+              </Draggable>
+            </motion.div>
+          )}
         </div>
-
-        {/* Current item — big card, tap to re-hear the word */}
-        <div ref={itemRef}>
-          <motion.div
-            key={`${round}-${itemIdx}`}
-            initial={{ scale: 0 }}
-            animate={
-              flying
-                ? { x: flying.dx, y: flying.dy, scale: 0.22, rotate: 20, opacity: 0.9 }
-                : { scale: 1, x: 0, y: 0 }
-            }
-            transition={flying ? { duration: 0.55, ease: 'easeIn' } : { type: 'spring', stiffness: 260, damping: 18 }}
-            onAnimationComplete={flying ? handleLanded : undefined}
-            className="relative z-30"
-          >
-            <PressButton
-              onClick={() => speakWord(item.word)}
-              className="bg-white rounded-3xl p-4 shadow-xl flex items-center justify-center"
-              aria-label={`Hear ${item.word}`}
+      </Scene>
+      <Tray className="!pt-9">
+        <div className="grid grid-cols-2 gap-5">
+          {current.letters.map((basket, side) => (
+            <motion.button
+              key={basket.letter}
+              type="button"
+              aria-label={basket.letter}
+              data-drop={`basket-${side}`}
+              disabled={flow.won}
+              animate={{ scale: over === `basket-${side}` ? 1.08 : 1 }}
+              onClick={(event) => sort(side, event.currentTarget)}
+              className={`relative ${flow.wrongKey === `basket-${side}` ? 'shake' : ''}`}
             >
-              <WordCard word={item.word} size={150} />
-            </PressButton>
-          </motion.div>
+              <span className="absolute inset-x-0 top-[-22px] flex justify-center">
+                {sorted.filter((entry) => entry.side === side).map((entry, i) => (
+                  <motion.span key={entry.word} initial={{ y: -120, scale: 1.4 }} animate={{ y: 0, scale: 1, rotate: i ? 10 : -10 }} transition={{ type: 'spring', stiffness: 260, damping: 16 }} className="-mx-1"><WordCard word={entry.word} size={58} /></motion.span>
+                ))}
+              </span>
+              <svg viewBox="0 0 180 130" className="relative block w-full" aria-hidden="true">
+                <path d="M12 30 H168 L152 116 Q150 126 138 126 H42 Q30 126 28 116Z" fill={BASKETS[side].body} />
+                <path d="M20 56 H160 M24 80 H156 M30 104 H150" stroke="rgba(0,0,0,0.13)" strokeWidth="8" />
+                <rect x="4" y="20" width="172" height="20" rx="10" fill={BASKETS[side].rim} />
+                <circle cx="90" cy="82" r="36" fill="#FFFDF8" />
+              </svg>
+              <span className="absolute inset-x-0 bottom-[14%] text-center font-display text-[clamp(3rem,14vw,4.6rem)] font-bold leading-none text-[var(--ink)]">{basket.letter}</span>
+            </motion.button>
+          ))}
         </div>
-
-        {/* The two letter baskets */}
-        <div className="flex gap-8 items-end pb-1">
-          {current.letters.map((letter, i) => {
-            const sortedHere = current.items
-              .slice(0, itemIdx)
-              .filter((it) => it.letter === letter);
-            const highlight = phase === 'model' && letter === item.letter;
-            return (
-              <div key={`${round}-${letter}`} className="flex flex-col items-center">
-                <motion.button
-                  ref={(el) => {
-                    basketRefs.current[i] = el;
-                  }}
-                  onClick={() => tapBasket(i)}
-                  disabled={phase !== 'play' || !!flying}
-                  whileTap={{ scale: 0.92 }}
-                  animate={
-                    wrongBasket === i
-                      ? { x: [-8, 8, -8, 8, 0] }
-                      : bounce?.idx === i
-                        ? { scale: [1, 1.25, 1], rotate: [0, -6, 6, 0] }
-                        : {}
-                  }
-                  key={bounce?.idx === i ? bounce.key : `basket-${i}`}
-                  transition={{ duration: 0.4 }}
-                  className={`relative text-8xl rounded-3xl p-2 ${
-                    highlight ? 'ring-4 ring-green-400 animate-hint-pulse rounded-3xl' : ''
-                  }`}
-                  aria-label={`${letter} basket`}
-                >
-                  🧺
-                  <span className="absolute -top-1 -right-2 bg-purple-500 text-white font-[Fredoka] font-bold text-3xl w-14 h-14 rounded-full flex items-center justify-center shadow-lg lowercase">
-                    {letter}
-                  </span>
-                </motion.button>
-                {/* items already sorted into this basket */}
-                <div className="flex gap-1 mt-1 min-h-[36px]">
-                  {sortedHere.map((it) => (
-                    <motion.div key={it.word} initial={{ scale: 0 }} animate={{ scale: 1 }}>
-                      <WordCard word={it.word} size={34} />
-                    </motion.div>
-                  ))}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      <CelebrationOverlay show={showCelebration} message="Super sorting!" onComplete={onComplete} />
+      </Tray>
     </GameShell>
   );
 }

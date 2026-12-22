@@ -1,197 +1,71 @@
 'use client';
 
-import { useState, useCallback, useEffect } from 'react';
-import { motion } from 'framer-motion';
+import { useMemo, useState } from 'react';
 import EleniCharacter from '@/components/eleni/EleniCharacter';
-import CelebrationOverlay from '@/components/ui/CelebrationOverlay';
+import { PictureTile, RoundEntrance, Scene, Tray } from '@/components/game/kit/parts';
+import SandCover from '@/components/game/kit/SandCover';
+import SlideWord from '@/components/game/kit/SlideWord';
+import { tileState, useGameFlow } from '@/components/game/kit/useGameFlow';
 import GameShell from '@/components/ui/GameShell';
-import WordCard from '@/components/ui/WordCard';
-import { useGameStore } from '@/lib/store';
-import { speakPhoneme, speakWord, speakFeedback, speakReveal } from '@/lib/speech';
-import { useGameSpeech, useWrongAttempts } from '@/lib/useGameSpeech';
-import { playSoundEffect } from '@/lib/audio';
 import { WORLD_5_DECODER_ROUNDS } from '@/content/world5Content';
+import { shuffleSeeded } from '@/lib/roundSelector';
+import { speakWord } from '@/lib/speech';
+import { useGameStore } from '@/lib/store';
 import { useContentSession } from '@/lib/useContentSession';
 
-function shuffle<T>(arr: T[]): T[] {
-  return [...arr].sort(() => Math.random() - 0.5);
-}
-
-interface Props {
-  worldId: number;
-  onComplete: () => void;
-}
-
-type Phase = 'read' | 'won';
 const decoderRoundId = (round: (typeof WORLD_5_DECODER_ROUNDS)[number]) => round.word;
 
+interface Props { worldId: number; onComplete: () => void }
+
+/** Rub the sand off an old stone, blend what is carved there, find its picture. */
 export default function RuinDecoder({ worldId, onComplete }: Props) {
-  const [round, setRound] = useState(0);
-  const [phase, setPhase] = useState<Phase>('read');
-  const [wrongPick, setWrongPick] = useState<string | null>(null);
-  const [choices, setChoices] = useState<string[]>([]);
-  const [decoded, setDecoded] = useState<string[]>([]);
-  const [showCelebration, setShowCelebration] = useState(false);
-  const { completeGame, addCoins, masterWord, incrementStreak, resetStreak, recordSoundAttempt } = useGameStore();
-  const session = useContentSession({
-    gameId: 'ruin-decoder',
-    candidates: WORLD_5_DECODER_ROUNDS,
-    count: 3,
-    getId: decoderRoundId,
+  const session = useContentSession({ gameId: 'ruin-decoder', candidates: WORLD_5_DECODER_ROUNDS, count: 5, getId: decoderRoundId });
+  const masterWord = useGameStore((state) => state.masterWord);
+  const rounds = useMemo(() => session.items.map((item, index) => ({
+    word: item.word,
+    units: item.units.map((text) => ({ text, phonemeId: text })),
+    choices: shuffleSeeded([item.word, ...item.distractors], `${session.seed}:pictures:${index}`),
+  })), [session]);
+  const [cleared, setCleared] = useState(-1);
+  const flow = useGameFlow({
+    worldId, gameId: 'ruin-decoder', total: rounds.length, coins: 10,
+    prompt: [{ say: 'Read the ancient word! Which picture matches?' }],
   });
-  const rounds = session.items;
-
-  const current = rounds[round];
-  const { word, units } = current;
-  const isLast = round >= rounds.length - 1;
-
-  useEffect(() => {
-    setPhase('read');
-    setWrongPick(null);
-    setChoices(shuffle([rounds[round].word, ...rounds[round].distractors]));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [round]);
-
-  const { replay } = useGameSpeech(
-    phase === 'read' ? 'Read the ancient word! Which picture matches?' : null,
-    [round, phase],
-  );
-
-  const { shouldReveal, recordWrong } = useWrongAttempts(round, 2);
-
-  // Sound out using the digraph UNITS (sh = one sound)
-  const soundOut = useCallback(async () => {
-    for (let i = 0; i < units.length; i++) {
-      await speakPhoneme(units[i]);
-      if (i < units.length - 1) await new Promise((r) => setTimeout(r, 120));
-    }
-  }, [units]);
-
-  const advance = useCallback(() => {
-    if (isLast) {
-      completeGame(worldId, 'ruin-decoder');
-      addCoins(10);
-      setShowCelebration(true);
-    } else {
-      setRound((r) => r + 1);
-    }
-  }, [isLast, worldId, completeGame, addCoins]);
-
-  useEffect(() => {
-    if (shouldReveal && phase === 'read') {
-      (async () => {
-        recordSoundAttempt(word, false);
-        await speakReveal(word);
-        setPhase('won');
-        setDecoded((d) => [...d, word]);
-        await new Promise((r) => setTimeout(r, 1100));
-        advance();
-      })();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shouldReveal, phase]);
-
-  const pick = useCallback(
-    (w: string) => {
-      if (phase !== 'read') return;
-      if (w === word) {
-        recordSoundAttempt(word, true);
-        incrementStreak();
-        masterWord(word);
-        playSoundEffect('coin');
-        setPhase('won');
-        setDecoded((d) => [...d, word]);
-        (async () => {
-          await speakWord(word);
-          await speakFeedback(isLast ? 'complete' : 'correct');
-          await new Promise((r) => setTimeout(r, 700));
-          advance();
-        })();
-      } else {
-        recordSoundAttempt(word, false);
-        recordWrong();
-        resetStreak();
-        playSoundEffect('wrong');
-        setWrongPick(w);
-        (async () => {
-          await soundOut();
-          setWrongPick(null);
-        })();
-      }
-    },
-    [phase, word, isLast, advance, incrementStreak, masterWord, resetStreak, recordWrong, recordSoundAttempt, soundOut],
-  );
+  const { word, units, choices } = rounds[flow.round];
+  const readable = cleared === flow.round;
 
   return (
-    <GameShell
-      complete={showCelebration}
-      onBack={onComplete}
-      onReplay={replay}
-      round={round}
-      totalRounds={rounds.length}
-      progressIcon="🏺"
-      bgClassName="from-amber-400/60 to-red-300/50"
-    >
-      <div className="flex-1 flex flex-col items-center justify-between py-2">
-        {/* Leni + prompt */}
-        <div className="flex flex-col items-center">
-          <EleniCharacter costume="explorer" pose={phase === 'won' ? 'celebrating' : 'excited'} size={120} animate={false} />
-          <p className="text-amber-900 font-[Fredoka] font-bold text-2xl text-center px-3">
-            Read the ancient word!
-          </p>
-        </div>
-
-        {/* Stone tablet with the word — digraph is ONE tile */}
-        <div className="flex flex-col items-center gap-1">
-          <div className="bg-stone-200 border-8 border-stone-400 rounded-3xl px-5 py-4 shadow-xl flex gap-2">
-            {units.map((u, i) => (
-              <motion.button
-                key={`${round}-${i}`}
-                onClick={() => speakPhoneme(u)}
-                whileTap={{ scale: 0.9 }}
-                className={`h-[96px] rounded-2xl text-6xl font-bold font-[Fredoka] lowercase shadow press-3d flex items-center justify-center ${
-                  u.length === 2 ? 'bg-violet-200 text-violet-800 px-4' : 'bg-stone-50 text-gray-800 w-[80px]'
-                }`}
-              >
-                {u}
-              </motion.button>
-            ))}
+    <GameShell {...flow.shell} words={rounds.map((round) => round.word)} onBack={onComplete}>
+      <Scene className="!justify-end">
+        <RoundEntrance id={flow.round} className="relative mt-auto w-full max-w-lg">
+          <svg viewBox="0 0 400 60" aria-hidden="true" className="relative z-0 -mb-5 block w-full"><path d="M20 60 L44 20 H356 L380 60Z" fill="#C58A4A" /><path d="M44 20 H356" stroke="#E2B277" strokeWidth="8" strokeLinecap="round" /><circle cx="200" cy="40" r="11" fill="#2F9FA8" /><circle cx="160" cy="42" r="7" fill="#D94E3B" /><circle cx="240" cy="42" r="7" fill="#D94E3B" /></svg>
+          <div className="relative rounded-[1.6rem] border-[10px] border-[#C58A4A] bg-[#F7E3BD] px-6 pb-5 pt-6 shadow-[inset_0_6px_18px_rgba(120,72,20,0.35),0_16px_26px_rgba(0,0,0,0.35)]">
+            <SlideWord units={units} showHint={readable && flow.round === 0} disabled={flow.won || !readable} />
+            <SandCover onClear={() => setCleared(flow.round)} />
           </div>
-          <p className="text-amber-900/70 font-[Fredoka] text-sm">Tap the stones to hear their sounds</p>
-        </div>
-
-        {/* Picture choices */}
-        <div className="grid grid-cols-3 gap-3 w-full max-w-md mx-auto px-1">
-          {choices.map((w) => {
-            const highlight = (phase === 'won' || shouldReveal) && w === word;
-            return (
-              <motion.button
-                key={`${round}-${w}`}
-                onClick={() => pick(w)}
-                disabled={phase !== 'read'}
-                animate={wrongPick === w ? { x: [-8, 8, -8, 8, 0] } : {}}
-                whileTap={{ scale: 0.92 }}
-                className={`rounded-3xl p-2 shadow-xl bg-white press-3d flex items-center justify-center transition-all ${
-                  highlight ? 'ring-4 ring-green-400 animate-hint-pulse scale-105' : ''
-                }`}
-              >
-                <WordCard word={w} size={96} />
-              </motion.button>
-            );
-          })}
-        </div>
-
-        {/* Decoded treasures */}
-        <div className="flex gap-2 bg-white/50 rounded-2xl px-4 py-1.5 shadow-inner min-h-[44px] items-center">
-          {rounds.map((r, i) => (
-            <span key={i} className={`text-3xl ${i < decoded.length ? '' : 'opacity-25 grayscale'}`}>
-              🏺
-            </span>
+        </RoundEntrance>
+        <EleniCharacter pose={flow.mood} size="clamp(130px, 37vw, 220px)" className="-mb-2 mt-3" />
+      </Scene>
+      <Tray>
+        <RoundEntrance id={flow.round} className="grid grid-cols-3 gap-3">
+          {choices.map((choice) => (
+            <PictureTile
+              key={choice}
+              word={choice}
+              state={tileState(flow, choice, choice === word)}
+              disabled={flow.won}
+              onClick={(event) => {
+                if (choice === word) {
+                  masterWord(word);
+                  flow.win({ skill: word, at: event.currentTarget, say: () => speakWord(word) });
+                } else {
+                  flow.miss({ key: choice, skill: word, say: () => speakWord(choice) });
+                }
+              }}
+            />
           ))}
-        </div>
-      </div>
-
-      <CelebrationOverlay show={showCelebration} message="Ruins decoded!" onComplete={onComplete} />
+        </RoundEntrance>
+      </Tray>
     </GameShell>
   );
 }

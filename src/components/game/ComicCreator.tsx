@@ -1,215 +1,91 @@
 'use client';
 
-import { useState, useCallback, useEffect } from 'react';
 import { motion } from 'framer-motion';
+import { useMemo, useState } from 'react';
 import EleniCharacter from '@/components/eleni/EleniCharacter';
-import CelebrationOverlay from '@/components/ui/CelebrationOverlay';
+import Draggable from '@/components/game/kit/Draggable';
+import { RoundEntrance, Scene, Tray } from '@/components/game/kit/parts';
+import SentenceReader from '@/components/game/kit/SentenceReader';
+import { tileState, useGameFlow } from '@/components/game/kit/useGameFlow';
 import GameShell from '@/components/ui/GameShell';
 import WordCard from '@/components/ui/WordCard';
-import PressButton from '@/components/ui/PressButton';
-import { useGameStore } from '@/lib/store';
-import { speak, speakWord, speakFeedback, speakReveal } from '@/lib/speech';
-import { useGameSpeech, useWrongAttempts } from '@/lib/useGameSpeech';
-import { playSoundEffect } from '@/lib/audio';
 import { CONNECTED_COMPREHENSION_ROUNDS } from '@/content/connectedText';
+import { shuffleSeeded } from '@/lib/roundSelector';
+import { speak, speakWord } from '@/lib/speech';
 import { useContentSession } from '@/lib/useContentSession';
 
-interface ComicPanel {
-  sentence: string; // SHE reads this — never spoken before she answers
-  question: string; // recorded; asked AFTER she reads
-  answer: string;
-  choices: string[]; // includes another word FROM the sentence as the trap —
-  // matching any picture you saw in the sentence no longer wins; only
-  // understanding the question does
-}
+const comicPanelId = (panel: (typeof CONNECTED_COMPREHENSION_ROUNDS)[number]) => `${panel.sentence}:${panel.question}`;
+const PANEL = ['#FFD84D', '#6FD3F2', '#FF9CC2', '#A7E36B', '#C6A6FF'];
 
-const STORY: ComicPanel[] = CONNECTED_COMPREHENSION_ROUNDS.map((round) => ({
-  sentence: round.sentence,
-  question: round.question,
-  answer: round.correct,
-  choices: round.options,
-}));
-const comicPanelId = (panel: ComicPanel) => `${panel.sentence}:${panel.question}`;
+interface Props { worldId: number; onComplete: () => void }
 
-function shuffle<T>(arr: T[]): T[] {
-  return [...arr].sort(() => Math.random() - 0.5);
-}
-
-interface Props {
-  worldId: number;
-  onComplete: () => void;
-}
-
-type Phase = 'read' | 'answer' | 'won';
-
+/** She draws the comic: read the caption, then drop in who or what it is about. */
 export default function ComicCreator({ worldId, onComplete }: Props) {
-  const [round, setRound] = useState(0);
-  const [phase, setPhase] = useState<Phase>('read');
-  const [wrongPick, setWrongPick] = useState<string | null>(null);
-  const [choices, setChoices] = useState<string[]>([]);
-  const [panels, setPanels] = useState<string[]>([]);
-  const [showCelebration, setShowCelebration] = useState(false);
   const session = useContentSession({
-    gameId: 'comic-creator',
-    historyKey: 'connected-comprehension',
-    candidates: STORY,
-    count: 5,
-    getId: comicPanelId,
+    gameId: 'comic-creator', historyKey: 'connected-comprehension', candidates: CONNECTED_COMPREHENSION_ROUNDS, count: 5, getId: comicPanelId,
   });
-  const rounds = session.items;
-  const { completeGame, addCoins, incrementStreak, resetStreak, recordSoundAttempt } = useGameStore();
+  const rounds = useMemo(() => session.items.map((item, index) => ({
+    ...item, choices: shuffleSeeded(item.options, `${session.seed}:stickers:${index}`),
+  })), [session]);
+  const [over, setOver] = useState(false);
+  const flow = useGameFlow({
+    worldId, gameId: 'comic-creator', total: rounds.length, coins: 12,
+    prompt: (round) => [{ say: 'Read the sentence!' }, { pause: 2600 }, { say: rounds[round].question }],
+  });
+  const current = rounds[flow.round];
+  const color = PANEL[flow.round % PANEL.length];
 
-  const current = rounds[round];
-  const isLast = round >= rounds.length - 1;
-
-  useEffect(() => {
-    setPhase('read');
-    setWrongPick(null);
-    setChoices(shuffle([...rounds[round].choices]));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [round]);
-
-  const { replay } = useGameSpeech(
-    phase === 'read' ? 'Read the sentence!' : phase === 'answer' ? current.question : null,
-    [round, phase],
-  );
-
-  const { shouldReveal, recordWrong } = useWrongAttempts(round, 2);
-
-  const advance = useCallback(() => {
-    if (isLast) {
-      completeGame(worldId, 'comic-creator');
-      addCoins(12);
-      setShowCelebration(true);
-    } else {
-      setRound((r) => r + 1);
-    }
-  }, [isLast, worldId, completeGame, addCoins]);
-
-  useEffect(() => {
-    if (shouldReveal && phase === 'answer') {
-      (async () => {
-        recordSoundAttempt('sentences', false);
-        await speakReveal(current.answer);
-        setPhase('won');
-        setPanels((p) => [...p, current.answer]);
-        await new Promise((r) => setTimeout(r, 1100));
-        advance();
-      })();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shouldReveal, phase]);
-
-  const startAnswer = useCallback(() => {
-    setPhase('answer');
-  }, []);
-
-  const pick = useCallback(
-    (w: string) => {
-      if (phase !== 'answer') return;
-      if (w === current.answer) {
-        recordSoundAttempt('sentences', true);
-        incrementStreak();
-        playSoundEffect('coin');
-        setPhase('won');
-        setPanels((p) => [...p, current.answer]);
-        (async () => {
-          await speakWord(w);
-          await speakFeedback(isLast ? 'complete' : 'correct');
-          await new Promise((r) => setTimeout(r, 700));
-          advance();
-        })();
-      } else {
-        recordSoundAttempt('sentences', false);
-        recordWrong();
-        resetStreak();
-        playSoundEffect('wrong');
-        setWrongPick(w);
-        // Re-ask the question so she re-reads the sentence with it in mind
-        (async () => {
-          await speak(current.question);
-          setWrongPick(null);
-        })();
-      }
-    },
-    [phase, current, isLast, advance, incrementStreak, resetStreak, recordWrong, recordSoundAttempt],
-  );
+  const place = (option: string, element: Element | null) => {
+    if (option === current.correct) flow.win({ skill: 'sentences', at: document.querySelector('[data-drop="panel"]') ?? element, say: () => speakWord(option) });
+    else flow.miss({ key: option, skill: 'sentences', say: () => speak(current.question) });
+  };
 
   return (
-    <GameShell
-      complete={showCelebration}
-      onBack={onComplete}
-      onReplay={replay}
-      round={round}
-      totalRounds={rounds.length}
-      progressIcon="💬"
-      bgClassName="from-cyan-300/60 to-green-300/50"
-    >
-      <div className="flex-1 flex flex-col items-center justify-between py-2">
-        {/* Leni + prompt */}
-        <div className="flex flex-col items-center">
-          <EleniCharacter pose={phase === 'won' ? 'celebrating' : 'excited'} size={116} />
-          <p className="text-cyan-900 font-[Fredoka] font-bold text-2xl text-center px-3">
-            {phase === 'read' ? 'Read the comic out loud!' : phase === 'answer' ? 'Answer the question!' : 'New panel earned!'}
-          </p>
-        </div>
-
-        {/* The comic speech bubble with the sentence */}
-        <div className="relative bg-white rounded-3xl px-7 py-6 shadow-xl max-w-lg border-4 border-gray-200">
-          <span className="text-4xl font-bold font-[Fredoka] text-gray-800 leading-snug">{current.sentence}</span>
-          <span className="absolute -bottom-4 left-10 w-8 h-8 bg-white border-b-4 border-r-4 border-gray-200 rotate-45" />
-        </div>
-
-        {/* Read gate, then the question's picture choices */}
-        {phase === 'read' ? (
-          <PressButton
-            onClick={startAnswer}
-            className="bg-gradient-to-br from-cyan-500 to-green-500 text-white px-10 py-5 rounded-full text-2xl font-[Fredoka]"
-          >
-            ✋ I read it!
-          </PressButton>
-        ) : (
-          <div className="grid grid-cols-3 gap-3 w-full max-w-md mx-auto px-1">
-            {choices.map((w) => {
-              const highlight = (phase === 'won' || shouldReveal) && w === current.answer;
-              return (
-                <motion.button
-                  key={`${round}-${w}`}
-                  onClick={() => pick(w)}
-                  disabled={phase !== 'answer'}
-                  animate={wrongPick === w ? { x: [-8, 8, -8, 8, 0] } : {}}
-                  whileTap={{ scale: 0.92 }}
-                  className={`rounded-3xl p-2 shadow-xl bg-white press-3d flex items-center justify-center transition-all ${
-                    highlight ? 'ring-4 ring-green-400 animate-hint-pulse scale-105' : ''
-                  }`}
-                >
-                  <WordCard word={w} size={96} />
-                </motion.button>
-              );
-            })}
-          </div>
-        )}
-
-        {/* The comic strip fills in */}
-        <div className="flex gap-2 bg-white/60 rounded-2xl px-4 py-2 shadow-inner items-center min-h-[72px]">
-          {rounds.map((r, i) => (
-            <div
-              key={i}
-              className={`w-16 h-16 rounded-xl border-2 flex items-center justify-center ${
-                i < panels.length ? 'bg-white border-cyan-300' : 'bg-white/40 border-dashed border-gray-300'
-              }`}
-            >
-              {i < panels.length && (
-                <motion.span initial={{ scale: 0 }} animate={{ scale: 1 }}>
-                  <WordCard word={panels[i]} size={52} />
-                </motion.span>
-              )}
-            </div>
+    <GameShell {...flow.shell} words={rounds.map((round) => round.correct)} onBack={onComplete}>
+      <Scene className="!justify-end">
+        {/* Finished panels line up like a real strip. */}
+        <div className="mt-3 flex w-full max-w-md justify-center gap-2">
+          {rounds.map((round, index) => (
+            <span key={round.sentence} className="grid aspect-square w-[17%] place-items-center border-[3px] border-[#1B1B2B] bg-white/50 p-1" style={index < flow.round ? { background: PANEL[index % PANEL.length] } : undefined}>
+              {index < flow.round && <WordCard word={round.correct} size="fill" />}
+            </span>
           ))}
         </div>
-      </div>
-
-      <CelebrationOverlay show={showCelebration} message="Comic complete!" onComplete={onComplete} />
+        <RoundEntrance id={flow.round} className="mb-5 mt-auto w-full max-w-md -rotate-1 border-[6px] border-[#1B1B2B] bg-white shadow-[9px_11px_0_rgba(27,27,43,0.45)]">
+          <div
+            data-drop="panel"
+            className="relative flex h-[clamp(170px,27vh,280px)] items-end justify-center gap-2 overflow-hidden border-b-[6px] border-[#1B1B2B]"
+            style={{ background: `radial-gradient(circle at 2px 2px, rgba(27,27,43,0.16) 2px, transparent 2.6px) 0 0 / 14px 14px, ${color}` }}
+          >
+            {flow.won && <span aria-hidden="true" className="sunburst absolute inset-0 opacity-60" />}
+            <EleniCharacter pose={flow.mood} size="clamp(110px, 31vw, 170px)" className="relative -mb-2" />
+            <span className={`relative mb-4 grid h-[clamp(110px,31vw,160px)] w-[clamp(110px,31vw,160px)] place-items-center rounded-2xl transition-transform ${flow.won ? '' : `border-[5px] border-dashed border-[#1B1B2B]/60 ${over ? 'scale-110 bg-white/80' : 'bg-white/45'}`}`}>
+              {flow.won
+                ? <motion.span initial={{ scale: 0.2, rotate: -20 }} animate={{ scale: 1.15, rotate: 0 }} transition={{ type: 'spring', stiffness: 320, damping: 12 }} className="h-full w-full"><WordCard word={current.correct} size="fill" /></motion.span>
+                : <span className="font-display text-6xl font-bold text-[#1B1B2B]/45">?</span>}
+            </span>
+          </div>
+          <div className="px-2 py-4"><SentenceReader sentence={current.sentence} size="md" /></div>
+        </RoundEntrance>
+      </Scene>
+      <Tray>
+        <RoundEntrance id={flow.round} className="grid grid-cols-3 gap-3">
+          {current.choices.map((option) => (
+            <Draggable
+              key={option}
+              label={option}
+              disabled={flow.won}
+              state={tileState(flow, option, option === current.correct)}
+              className="aspect-square w-full p-[8%]"
+              onHover={(zone) => setOver(zone === 'panel')}
+              onTap={(element) => place(option, element)}
+              onDrop={(zone, element) => { if (zone === 'panel') place(option, element); }}
+            >
+              <WordCard word={option} size="fill" />
+            </Draggable>
+          ))}
+        </RoundEntrance>
+      </Tray>
     </GameShell>
   );
 }

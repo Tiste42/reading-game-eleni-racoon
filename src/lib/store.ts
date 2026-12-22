@@ -63,6 +63,8 @@ interface GameState {
   addPassportStamp: (world: number) => void;
   masterPhoneme: (phoneme: string) => void;
   teachPhoneme: (phoneme: string) => void;
+  /** A parent says whether she already knows a sound; the first eight always stay on. */
+  setPhonemeKnown: (phoneme: string, known: boolean) => void;
   masterWord: (word: string) => void;
   recordSoundAttempt: (sound: string, correct: boolean) => void;
   getShakySounds: () => string[];
@@ -171,6 +173,12 @@ export const useGameStore = create<GameState>()(
             ? state.taughtPhonemes
             : [...state.taughtPhonemes, phoneme],
         })),
+      setPhonemeKnown: (phoneme, known) =>
+        set((state) => {
+          const kept = state.taughtPhonemes.filter((entry) => entry !== phoneme);
+          const core = (CORE_FOUNDATION_PHONEMES as readonly string[]).includes(phoneme);
+          return { taughtPhonemes: known || core ? [...kept, phoneme] : kept };
+        }),
       masterWord: (word) =>
         set((state) => ({
           masteredWords: state.masteredWords.includes(word)

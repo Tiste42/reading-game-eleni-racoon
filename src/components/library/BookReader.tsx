@@ -1,7 +1,8 @@
 'use client';
 
 import { useState, useCallback, useEffect, useRef } from 'react';
-import { motion, AnimatePresence, type PanInfo } from 'framer-motion';
+import { motion, type PanInfo } from 'framer-motion';
+import { BackIcon, SpeakerIcon } from '@/components/ui/Icons';
 import { useRouter } from 'next/navigation';
 import { type BookConfig, getBookPagePath } from '@/lib/books';
 import { speakBookPage, stopSpeaking } from '@/lib/speech';
@@ -72,7 +73,6 @@ export default function BookReader({ book }: Props) {
   const variants = {
     enter: (dir: number) => ({ x: dir > 0 ? 300 : -300, opacity: 0 }),
     center: { x: 0, opacity: 1 },
-    exit: (dir: number) => ({ x: dir > 0 ? -300 : 300, opacity: 0 }),
   };
 
   return (
@@ -82,10 +82,10 @@ export default function BookReader({ book }: Props) {
         <motion.button
           whileTap={{ scale: 0.9 }}
           onClick={handleBack}
-          className="w-10 h-10 rounded-full bg-white/80 flex items-center justify-center text-lg shadow-md"
+          className="hud-button h-11 w-11"
           aria-label="Back to library"
         >
-          ←
+          <BackIcon size={26} />
         </motion.button>
 
         <span className="text-base font-bold font-[Fredoka] text-amber-800">
@@ -105,7 +105,7 @@ export default function BookReader({ book }: Props) {
             }`}
             aria-label={isPlaying ? 'Stop narration' : 'Read aloud'}
           >
-            {isPlaying ? '⏹️' : '🔊'}
+            {isPlaying ? <span className="h-4 w-4 rounded-sm bg-[#6B3A12]" /> : <SpeakerIcon size={24} />}
           </motion.button>
         ) : (
           <div className="w-10" />
@@ -115,14 +115,13 @@ export default function BookReader({ book }: Props) {
 
       {/* Page display — constrained to remaining viewport height */}
       <div className="flex-1 relative overflow-hidden flex items-center justify-center p-2 min-h-0">
-        <AnimatePresence mode="wait" custom={direction}>
+        {/* No exit animation: quick page turns must never wait on one. */}
           <motion.div
             key={currentPage}
             custom={direction}
             variants={variants}
             initial="enter"
             animate="center"
-            exit="exit"
             transition={{ type: 'spring', stiffness: 300, damping: 30 }}
             drag="x"
             dragConstraints={{ left: 0, right: 0 }}
@@ -137,7 +136,6 @@ export default function BookReader({ book }: Props) {
               draggable={false}
             />
           </motion.div>
-        </AnimatePresence>
 
         {/* Tap zones for prev/next (invisible, overlaid on edges) */}
         {currentPage > 0 && (

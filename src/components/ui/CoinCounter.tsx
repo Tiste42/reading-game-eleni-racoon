@@ -1,33 +1,24 @@
 'use client';
 
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
+import { CoinIcon } from '@/components/ui/Icons';
 import { useGameStore } from '@/lib/store';
 
 export default function CoinCounter() {
   const coins = useGameStore((s) => s.coins);
 
   return (
-    <div className="flex items-center gap-2 bg-amber-100 rounded-full px-4 py-2 shadow-md">
+    <div className="flex h-11 items-center gap-1.5 rounded-full bg-white/95 pl-1.5 pr-3.5 shadow-[0_4px_0_rgba(40,20,70,0.2)]" aria-label={`${coins} coins`}>
+      <CoinIcon size={32} />
       <motion.span
-        className="text-2xl"
         key={coins}
-        initial={{ rotateY: 0 }}
-        animate={{ rotateY: 360 }}
-        transition={{ duration: 0.4 }}
+        initial={{ scale: 1.5 }}
+        animate={{ scale: 1 }}
+        transition={{ type: 'spring', stiffness: 400, damping: 14 }}
+        className="min-w-[1.5ch] text-center font-display text-xl font-bold text-[#8A5200]"
       >
-        🪙
+        {coins}
       </motion.span>
-      <AnimatePresence mode="popLayout">
-        <motion.span
-          key={coins}
-          initial={{ y: -10, opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-          exit={{ y: 10, opacity: 0 }}
-          className="text-xl font-bold text-amber-700 font-[Fredoka] min-w-[2ch] text-center"
-        >
-          {coins}
-        </motion.span>
-      </AnimatePresence>
     </div>
   );
 }

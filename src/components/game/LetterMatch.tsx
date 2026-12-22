@@ -1,230 +1,139 @@
 'use client';
 
-import { useState, useCallback, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
+import { useEffect, useMemo, useState } from 'react';
 import EleniCharacter from '@/components/eleni/EleniCharacter';
-import CelebrationOverlay from '@/components/ui/CelebrationOverlay';
+import Draggable from '@/components/game/kit/Draggable';
+import { RoundEntrance, Scene, Tray } from '@/components/game/kit/parts';
+import { useGameFlow } from '@/components/game/kit/useGameFlow';
 import GameShell from '@/components/ui/GameShell';
 import WordCard from '@/components/ui/WordCard';
-import { useGameStore } from '@/lib/store';
-import { speakPhoneme, speakWord, speakFeedback } from '@/lib/speech';
-import { useGameSpeech, useWrongAttempts } from '@/lib/useGameSpeech';
-import { playSoundEffect } from '@/lib/audio';
+import { canShareSoundChoices } from '@/content/phonemeConflicts';
+import { canSharePictureChoices } from '@/content/pictureConflicts';
+import { getPracticedPhonemes } from '@/content/progression';
 import { getInitialSoundGroups, type ResolvedSoundGroup } from '@/content/registry';
 import { shuffleSeeded } from '@/lib/roundSelector';
+import { speakPhoneme, speakWord } from '@/lib/speech';
+import { useGameStore } from '@/lib/store';
 import { useContentSession } from '@/lib/useContentSession';
-import { getPracticedPhonemes } from '@/content/progression';
-
-interface Pair {
-  letter: string;
-  phonemeId: string;
-  word: string;
-}
 
 const groupId = (group: ResolvedSoundGroup) => group.id;
 
-interface Props {
-  worldId: number;
-  onComplete: () => void;
-}
+interface Props { worldId: number; onComplete: () => void }
 
+/**
+ * Letters to their pictures. Two extra pictures belong to no letter, so the last
+ * match still has to be worked out instead of being the only one left.
+ */
 export default function LetterMatch({ worldId, onComplete }: Props) {
-  const [round, setRound] = useState(0);
-  const [matched, setMatched] = useState<Set<string>>(new Set());
-  const [selected, setSelected] = useState<string | null>(null);
-  const [wrongPick, setWrongPick] = useState<string | null>(null);
-  const [advancing, setAdvancing] = useState(false);
-  const [showCelebration, setShowCelebration] = useState(false);
-  const enabledContentPackIds = useGameStore((state) => state.enabledContentPackIds);
-  const taughtPhonemes = useGameStore((state) => state.taughtPhonemes);
-  const practicedPhonemes = useMemo(
-    () => getPracticedPhonemes(enabledContentPackIds, taughtPhonemes),
-    [enabledContentPackIds, taughtPhonemes],
-  );
-  const groups = useMemo(
-    () => getInitialSoundGroups(enabledContentPackIds, practicedPhonemes),
-    [enabledContentPackIds, practicedPhonemes],
-  );
-  const unambiguousGroups = useMemo(() => groups.filter((group) => group.phonemeId !== 'k'), [groups]);
-  const session = useContentSession({ gameId: 'letter-match', candidates: unambiguousGroups, count: 6, getId: groupId });
-  const [rounds] = useState<Pair[][]>(() => {
-    const pairs = session.items.map((group) => ({
-      letter: group.letter,
-      phonemeId: group.phonemeId,
-      word: shuffleSeeded(group.words, `${session.seed}:${group.id}:word`)[0].text,
+  const packs = useGameStore((state) => state.enabledContentPackIds);
+  const taught = useGameStore((state) => state.taughtPhonemes);
+  const practiced = useMemo(() => getPracticedPhonemes(packs, taught), [packs, taught]);
+  const groups = useMemo(() => getInitialSoundGroups(packs, practiced), [packs, practiced]);
+  const clear = useMemo(() => groups.filter((group) => group.phonemeId !== 'k'), [groups]);
+  const session = useContentSession({ gameId: 'letter-match', candidates: clear, count: 6, getId: groupId });
+  const [rounds] = useState(() => [0, 3].map((start) => {
+    const pairs = session.items.slice(start, start + 3).map((group) => ({
+      letter: group.letter, phonemeId: group.phonemeId, word: shuffleSeeded(group.words, `${session.seed}:${group.id}:word`)[0].text,
     }));
-    return [pairs.slice(0, 3), pairs.slice(3, 6)];
+    const extras: string[] = [];
+    for (const group of shuffleSeeded(clear, `${session.seed}:extras:${start}`)) {
+      if (extras.length === 2) break;
+      const word = shuffleSeeded(group.words, `${session.seed}:${group.id}:extra`)[0]?.text;
+      if (!word || !pairs.every((pair) => pair.letter !== group.letter && canShareSoundChoices(pair.phonemeId, group.phonemeId))) continue;
+      if ([...pairs.map((pair) => pair.word), ...extras].every((other) => other !== word && canSharePictureChoices(other, word))) extras.push(word);
+    }
+    return {
+      pairs,
+      letters: shuffleSeeded(pairs, `${session.seed}:letters:${start}`),
+      pictures: shuffleSeeded([...pairs.map((pair) => pair.word), ...extras], `${session.seed}:pictures:${start}`),
+    };
+  }).filter((round) => round.pairs.length > 0));
+  const masterPhoneme = useGameStore((state) => state.masterPhoneme);
+  const [matched, setMatched] = useState<string[]>([]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [over, setOver] = useState<string | null>(null);
+
+  const flow = useGameFlow({
+    worldId, gameId: 'letter-match', total: rounds.length, coins: 8,
+    prompt: [{ say: 'Match each letter to its picture! Tap a letter, then tap the picture that starts with it!' }],
   });
-  const [letterOrders] = useState(() => rounds.map((items, i) => shuffleSeeded(items.map((pair) => pair.letter), `${session.seed}:letters:${i}`)));
-  const [pictureOrders] = useState(() => rounds.map((items, i) => shuffleSeeded(items, `${session.seed}:pictures:${i}`)));
-  const { completeGame, addCoins, masterPhoneme, incrementStreak, resetStreak, recordSoundAttempt } = useGameStore();
+  const current = rounds[flow.round];
 
-  const pairs = rounds[round];
-  const letters = letterOrders[round];
-  const pictures = pictureOrders[round];
-  const isLastRound = round >= rounds.length - 1;
+  useEffect(() => { setMatched([]); setSelected(null); }, [flow.round]);
 
-  useEffect(() => {
-    setMatched(new Set());
+  const tryMatch = (letter: string, word: string, element: Element | null) => {
+    const pair = current.pairs.find((entry) => entry.letter === letter);
+    if (!pair || flow.won || matched.includes(letter)) return;
     setSelected(null);
-    setWrongPick(null);
-    setAdvancing(false);
-  }, [round]);
-
-  const { replay } = useGameSpeech(
-    'Match each letter to its picture! Tap a letter, then tap the picture that starts with it!',
-    [round],
-  );
-
-  // After 4 wrong taps in a round, hint-pulse the right picture for the
-  // selected letter so she can always succeed — never a dead end.
-  const { shouldReveal: showHint, recordWrong } = useWrongAttempts(round, 4);
-
-  const tapLetter = useCallback(
-    (letter: string) => {
-      if (advancing || matched.has(letter)) return;
-      setSelected(letter);
-      const pair = pairs.find((item) => item.letter === letter);
-      speakPhoneme(pair?.phonemeId || letter);
-    },
-    [advancing, matched, pairs],
-  );
-
-  const tapPicture = useCallback(
-    (pair: Pair) => {
-      if (advancing || !selected || matched.has(pair.letter)) return;
-      if (pair.letter === selected) {
-        recordSoundAttempt(pair.phonemeId, true);
-        incrementStreak();
-        masterPhoneme(pair.phonemeId);
-        playSoundEffect('coin');
-        const next = new Set(matched);
-        next.add(pair.letter);
-        setMatched(next);
-        setSelected(null);
-        const roundDone = next.size >= pairs.length;
-        (async () => {
-          await speakWord(pair.word);
-          if (!roundDone) return;
-          setAdvancing(true);
-          await speakFeedback(isLastRound ? 'complete' : 'correct');
-          await new Promise((r) => setTimeout(r, 700));
-          if (isLastRound) {
-            completeGame(worldId, 'letter-match');
-            addCoins(8);
-            setShowCelebration(true);
-          } else {
-            setRound((r) => r + 1);
-          }
-        })();
-      } else {
-        const selectedPair = pairs.find((item) => item.letter === selected);
-        recordSoundAttempt(selectedPair?.phonemeId || selected, false);
-        recordWrong();
-        resetStreak();
-        playSoundEffect('wrong');
-        setWrongPick(pair.word);
-        // Re-teach: play the selected letter's sound again so she can re-listen
-        (async () => {
-          await speakPhoneme(selectedPair?.phonemeId || selected);
-          setWrongPick(null);
-        })();
-      }
-    },
-    [
-      advancing, selected, matched, pairs, isLastRound, worldId,
-      completeGame, addCoins, masterPhoneme, incrementStreak, resetStreak,
-      recordWrong, recordSoundAttempt,
-    ],
-  );
+    if (pair.word !== word) {
+      flow.miss({ key: word, skill: pair.phonemeId, say: async () => { await speakWord(word); await speakPhoneme(pair.phonemeId); } });
+      return;
+    }
+    const next = [...matched, letter];
+    setMatched(next);
+    masterPhoneme(pair.phonemeId);
+    if (next.length < current.pairs.length) {
+      flow.step({ skill: pair.phonemeId, at: element });
+      void speakWord(word);
+    } else {
+      flow.win({ skill: pair.phonemeId, at: element, say: () => speakWord(word) });
+    }
+  };
 
   return (
-    <GameShell
-      complete={showCelebration}
-      onBack={onComplete}
-      onReplay={replay}
-      round={round}
-      totalRounds={rounds.length}
-      progressIcon="🌸"
-      bgClassName="from-pink-400/60 to-rose-300/50"
-    >
-      <div className="flex-1 flex flex-col items-center justify-evenly py-2">
-        {/* Leni + prompt */}
-        <div className="flex flex-col items-center">
-          <EleniCharacter pose={advancing || showCelebration ? 'celebrating' : 'excited'} size={120} />
-          <p className="text-pink-800 font-[Fredoka] font-bold text-2xl text-center">
-            Match each letter to its picture!
-          </p>
-        </div>
-
-        {/* Letters on the left, pictures on the right */}
-        <div className="flex items-center gap-8">
-          <div className="flex flex-col gap-3">
-            {letters.map((letter) => {
-              const done = matched.has(letter);
+    <GameShell {...flow.shell} onBack={onComplete}>
+      <Scene className="!px-3">
+        <RoundEntrance id={flow.round} className="flex w-full max-w-lg flex-wrap justify-center gap-x-3 gap-y-6">
+          {current.pictures.map((word) => {
+            const pair = current.pairs.find((entry) => entry.word === word);
+            const done = !!pair && matched.includes(pair.letter);
+            return (
+              <button
+                key={word}
+                type="button"
+                aria-label={word}
+                data-drop={done ? undefined : `picture:${word}`}
+                data-state={flow.wrongKey === word ? 'wrong' : done ? 'right' : over === word ? 'held' : 'idle'}
+                disabled={flow.won || done}
+                onClick={(event) => { if (selected) tryMatch(selected, word, event.currentTarget); else void speakWord(word); }}
+                className="tile aspect-square w-[30%] p-[3%]"
+              >
+                <WordCard word={word} size="fill" />
+                <span aria-hidden="true" className={`absolute -bottom-4 grid h-10 w-10 place-items-center rounded-full border-4 border-white font-display text-2xl font-bold leading-none ${done ? 'bg-[#2BBD62] text-white' : 'bg-[#E6DDF8] text-transparent'}`}>
+                  {done && <motion.span initial={{ scale: 0 }} animate={{ scale: 1 }} transition={{ type: 'spring', stiffness: 420, damping: 14 }}>{pair.letter}</motion.span>}
+                </span>
+              </button>
+            );
+          })}
+        </RoundEntrance>
+      </Scene>
+      <Tray className="!pt-4">
+        <div className="flex items-end gap-3">
+          <EleniCharacter pose={flow.mood} size="clamp(92px, 25vw, 150px)" />
+          <div className="grid flex-1 grid-cols-3 gap-3">
+            {current.letters.map((pair) => {
+              const gone = matched.includes(pair.letter);
               return (
-                <motion.button
-                  key={`${round}-${letter}`}
-                  onClick={() => tapLetter(letter)}
-                  disabled={done || advancing}
-                  animate={done ? { scale: 0.9 } : selected === letter ? { scale: [1, 1.08, 1] } : { scale: 1 }}
-                  transition={selected === letter && !done ? { duration: 0.9, repeat: Infinity } : {}}
-                  whileTap={!done ? { scale: 0.92 } : {}}
-                  className={`w-[96px] h-[96px] rounded-3xl shadow-xl press-3d flex items-center justify-center text-6xl font-bold font-[Fredoka] lowercase transition-all ${
-                    done
-                      ? 'bg-green-200 text-green-700'
-                      : selected === letter
-                        ? 'bg-yellow-200 text-gray-800 ring-4 ring-yellow-400'
-                        : 'bg-white text-gray-800'
-                  }`}
+                <Draggable
+                  key={pair.letter}
+                  label={pair.letter}
+                  disabled={flow.won || gone}
+                  state={selected === pair.letter ? 'held' : 'idle'}
+                  className={`aspect-[5/6] w-full ${gone ? 'invisible' : ''}`}
+                  onTap={() => { setSelected(pair.letter); flow.cancel(); void speakPhoneme(pair.phonemeId); }}
+                  onHover={(zone) => setOver(zone?.startsWith('picture:') ? zone.slice(8) : null)}
+                  onDrop={(zone, element) => {
+                    if (zone?.startsWith('picture:')) tryMatch(pair.letter, zone.slice(8), document.querySelector(`[data-drop="${zone}"]`) ?? element);
+                  }}
                 >
-                  {letter}
-                </motion.button>
-              );
-            })}
-          </div>
-
-          <div className="flex flex-col gap-3">
-            {pictures.map((pair) => {
-              const done = matched.has(pair.letter);
-              const hint = showHint && !done && selected === pair.letter;
-              return (
-                <motion.button
-                  key={`${round}-${pair.word}`}
-                  onClick={() => tapPicture(pair)}
-                  disabled={done || advancing}
-                  animate={
-                    wrongPick === pair.word
-                      ? { x: [-8, 8, -8, 8, 0] }
-                      : done
-                        ? { scale: 0.9 }
-                        : hint
-                          ? { scale: [1, 1.1, 1] }
-                          : { scale: 1 }
-                  }
-                  transition={hint && wrongPick !== pair.word ? { duration: 0.9, repeat: Infinity } : {}}
-                  whileTap={!done ? { scale: 0.92 } : {}}
-                  className={`rounded-3xl p-2 shadow-xl press-3d flex items-center justify-center transition-all ${
-                    done
-                      ? 'bg-green-200'
-                      : hint
-                        ? 'bg-white ring-4 ring-green-400 animate-hint-pulse'
-                        : 'bg-white'
-                  }`}
-                >
-                  <WordCard word={pair.word} size={100} />
-                </motion.button>
+                  <span className="font-display text-[clamp(2.7rem,12vw,4rem)] font-bold leading-none">{pair.letter}</span>
+                </Draggable>
               );
             })}
           </div>
         </div>
-
-        <p className="text-pink-800/90 font-[Fredoka] font-semibold text-lg text-center px-6">
-          Tap a letter, then tap its picture!
-        </p>
-      </div>
-
-      <CelebrationOverlay show={showCelebration} message="Matching marvel!" onComplete={onComplete} />
+      </Tray>
     </GameShell>
   );
 }

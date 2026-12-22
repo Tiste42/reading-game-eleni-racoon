@@ -8,7 +8,7 @@ import { canSharePictureChoices } from '../src/content/pictureConflicts';
 import { REQUIRED_DIGRAPHS, REQUIRED_HEART_WORDS } from '../src/content/learningIntegrity';
 import { ALPHABET_PHONEMES } from '../src/content/progression';
 import { WORLD_4_DOOR_ROUNDS, WORLD_4_FAMILY_ROUNDS, WORLD_4_PICTURE_ROUNDS, isWorld4PictureRoundSafe, isWorld4RoundDecodable } from '../src/content/world4Content';
-import { BEACH_COMPREHENSION_ROUNDS, CONNECTED_COMPREHENSION_ROUNDS, MANATEE_COMPREHENSION_ROUNDS, WORLD_5_BOSS_SENTENCES, WORLD_6_BOSS_SENTENCES, analyzeChildReadableText } from '../src/content/connectedText';
+import { BEACH_SCENE_ROUNDS, CONNECTED_COMPREHENSION_ROUNDS, MANATEE_COMPREHENSION_ROUNDS, WORLD_5_BOSS_SENTENCES, WORLD_6_BOSS_SENTENCES, analyzeChildReadableText } from '../src/content/connectedText';
 import { WORLD_1_BOSS_CHALLENGES } from '../src/content/bossContent';
 import { WORLD_5_DECODER_ROUNDS } from '../src/content/world5Content';
 import { ITEM_ART } from '../src/lib/itemArt';
@@ -262,9 +262,18 @@ async function main() {
     validateChildText(`manatee:${index}`, round.sentence);
     validatePictureSet(`manatee:${index}`, round.correct, round.options);
   }
-  for (const [index, round] of BEACH_COMPREHENSION_ROUNDS.entries()) {
-    validateChildText(`beach:${index}`, round.sentence);
-    validateOptions(`beach:${index}`, round.correct, round.options.map((option) => option.label));
+  for (const [index, round] of BEACH_SCENE_ROUNDS.entries()) {
+    const owner = `beach:${index}`;
+    validateChildText(owner, round.sentence);
+    const cards = [round.correct, ...round.decoys];
+    if (new Set(cards.map((card) => `${card.subject}:${card.place}`)).size !== 3) fail(`${owner}: scenes are not distinct`);
+    if (round.decoys[0].subject !== round.correct.subject || round.decoys[1].place !== round.correct.place) {
+      fail(`${owner}: decoys must each share one word with the answer`);
+    }
+    for (const word of new Set(cards.flatMap((card) => [card.subject, card.place]))) {
+      registerPicture(owner, word);
+      referencedAudio.add(`/audio/words/${word}.mp3`);
+    }
   }
   for (const [world, rounds] of [[5, WORLD_5_BOSS_SENTENCES], [6, WORLD_6_BOSS_SENTENCES]] as const) {
     for (const [index, round] of rounds.entries()) {

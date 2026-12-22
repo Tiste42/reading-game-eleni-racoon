@@ -1,255 +1,148 @@
 'use client';
 
-import { useState, useCallback, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
-import EleniCharacter from '@/components/eleni/EleniCharacter';
-import CelebrationOverlay from '@/components/ui/CelebrationOverlay';
+import { useEffect, useRef, useState } from 'react';
+import { ElenisTurn, Scene, Tray } from '@/components/game/kit/parts';
+import { tileState, useGameFlow } from '@/components/game/kit/useGameFlow';
+import { useWordRounds } from '@/components/game/kit/useWordRounds';
 import GameShell from '@/components/ui/GameShell';
+import { CheckIcon, SpeakerIcon } from '@/components/ui/Icons';
 import WordCard from '@/components/ui/WordCard';
-import PressButton from '@/components/ui/PressButton';
+import { speakPhoneme, speakWord } from '@/lib/speech';
 import { useGameStore } from '@/lib/store';
-import { speakPhoneme, speakWord, speakFeedback, speakReveal } from '@/lib/speech';
-import { useWrongAttempts } from '@/lib/useGameSpeech';
-import { playSoundEffect } from '@/lib/audio';
-import { getWordsForActivity } from '@/content/registry';
-import type { ContentWord } from '@/content/types';
-import { buildChoiceSet, getBalancedAnswerIndex } from '@/lib/roundSelector';
-import { useContentSession } from '@/lib/useContentSession';
-import { getPracticedPhonemes } from '@/content/progression';
-import { canSharePictureChoices } from '@/content/pictureConflicts';
+import type { SpeechPart } from '@/lib/useGameSpeech';
 
-const wordId = (entry: ContentWord) => entry.id;
+interface Props { worldId: number; onComplete: () => void }
 
-interface Props {
-  worldId: number;
-  onComplete: () => void;
-}
-
-type Phase = 'look' | 'choose' | 'won';
-
+/**
+ * Blending by ear alone: no letters on screen. She hears three sounds, holds
+ * them together in her head, and searches the misty coast for that thing.
+ */
 export default function SoundTelescope({ worldId, onComplete }: Props) {
-  const [round, setRound] = useState(0);
-  const [phase, setPhase] = useState<Phase>('look');
-  const [revealed, setRevealed] = useState(0); // letters revealed through the telescope
-  const [looking, setLooking] = useState(false);
-  const [choices, setChoices] = useState<ContentWord[]>([]);
-  const [wrongPick, setWrongPick] = useState<string | null>(null);
-  const [showCelebration, setShowCelebration] = useState(false);
-  const enabledContentPackIds = useGameStore((state) => state.enabledContentPackIds);
-  const taughtPhonemes = useGameStore((state) => state.taughtPhonemes);
-  const practicedPhonemes = useMemo(() => getPracticedPhonemes(enabledContentPackIds, taughtPhonemes), [enabledContentPackIds, taughtPhonemes]);
-  const pool = useMemo(() => getWordsForActivity(enabledContentPackIds, 'blend-to-picture', practicedPhonemes), [enabledContentPackIds, practicedPhonemes]);
-  const session = useContentSession({ gameId: 'sound-telescope', historyKey: 'world3-blending-words', candidates: pool, count: 6, getId: wordId });
-  const words = session.items;
-  const { completeGame, addCoins, incrementStreak, resetStreak, masterWord, recordSoundAttempt } = useGameStore();
+  const { rounds, words } = useWordRounds({ gameId: 'sound-telescope', activity: 'blend-to-picture', count: 6, choiceCount: 4 });
+  const [spot, setSpot] = useState<string | null>(null);
+  const [lit, setLit] = useState(-1);
+  const [lens, setLens] = useState<{ x: number; y: number } | null>(null);
+  const coast = useRef<HTMLDivElement>(null);
+  const sounding = useRef(0);
+  const masterWord = useGameStore((state) => state.masterWord);
 
-  const entry = words[round];
-  const word = entry.text;
-  const units = entry.units;
-  const isLast = round >= words.length - 1;
+  const flow = useGameFlow({
+    worldId, gameId: 'sound-telescope', total: rounds.length, coins: 10,
+    prompt: (round) => [
+      round === 0 ? { clip: 'sound-telescope-intro' } : { say: 'What word is this?' },
+      { pause: 180 },
+      ...rounds[round].entry.units.flatMap((unit): SpeechPart[] => [{ phoneme: unit.phonemeId }, { pause: 140 }]),
+    ],
+  });
+  const { entry, choices } = rounds[flow.round];
+  const chosen = choices.find((choice) => choice.id === spot);
 
   useEffect(() => {
-    setPhase('look');
-    setRevealed(0);
-    setLooking(false);
-    setChoices([]);
-    setWrongPick(null);
-  }, [round]);
+    setSpot(null);
+    setLens(null);
+    return () => { sounding.current += 1; };
+  }, [flow.round]);
 
-  const { shouldReveal, recordWrong } = useWrongAttempts(`${round}-choose`, 2);
+  const sayAll = async () => {
+    const run = ++sounding.current;
+    for (let index = 0; index < entry.units.length; index += 1) {
+      if (run !== sounding.current) return;
+      setLit(index);
+      await speakPhoneme(entry.units[index].phonemeId);
+      await new Promise((resolve) => setTimeout(resolve, 90));
+    }
+    if (run === sounding.current) setLit(-1);
+  };
 
-  const advance = useCallback(() => {
-    if (isLast) {
-      completeGame(worldId, 'sound-telescope');
-      addCoins(10);
-      setShowCelebration(true);
+  const lookAt = (clientX: number, clientY: number) => {
+    const box = coast.current?.getBoundingClientRect();
+    if (!box || flow.won) return;
+    const x = Math.max(0, Math.min(box.width, clientX - box.left));
+    const y = Math.max(0, Math.min(box.height, clientY - box.top));
+    setLens({ x, y });
+    setSpot(choices[(y < box.height / 2 ? 0 : 2) + (x < box.width / 2 ? 0 : 1)]?.id ?? null);
+  };
+
+  const answer = (element: Element) => {
+    if (!chosen) return;
+    if (chosen.id === entry.id) {
+      masterWord(entry.text);
+      flow.win({ skill: entry.text, at: element, say: () => speakWord(entry.text) });
     } else {
-      setRound((r) => r + 1);
+      flow.miss({ key: chosen.id, skill: entry.text, say: sayAll });
+      setSpot(null);
+      setLens(null);
     }
-  }, [isLast, worldId, completeGame, addCoins]);
-
-  // Sound the word out with the human letter sounds (optionally revealing each
-  // letter as its sound plays). Each sound plays to COMPLETION — a fixed timer
-  // truncates the recordings and the sounds never get to "blend".
-  const soundOut = useCallback(
-    async (reveal = false) => {
-      for (let i = 0; i < units.length; i++) {
-        if (reveal) setRevealed(i + 1);
-        await speakPhoneme(units[i].phonemeId);
-        if (i < units.length - 1) await new Promise((r) => setTimeout(r, 120));
-      }
-    },
-    [units],
-  );
-
-  const handleLook = useCallback(() => {
-    if (phase !== 'look' || looking) return;
-    setLooking(true);
-    (async () => {
-      await soundOut(true); // reveal the letters one at a time as each sound plays
-      setChoices(buildChoiceSet(entry, pool, {
-        count: 3,
-        seed: `${session.seed}:${entry.id}:choices`,
-      answerIndex: getBalancedAnswerIndex(round, 3, session.seed),
-          getId: wordId,
-          canUseDistractor: (answer, distractor) => canSharePictureChoices(answer.text, distractor.text),
-      }));
-      setPhase('choose');
-      setLooking(false);
-    })();
-  }, [phase, looking, soundOut, entry, pool, round, session.seed]);
-
-  // Two wrong picks → model the answer and move on (never a dead end)
-  useEffect(() => {
-    if (shouldReveal && phase === 'choose') {
-      (async () => {
-        recordSoundAttempt(word, false);
-        await speakReveal(word);
-        setPhase('won');
-        await new Promise((r) => setTimeout(r, 1100));
-        advance();
-      })();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shouldReveal, phase]);
-
-  const pickChoice = useCallback(
-    (choice: ContentWord) => {
-      if (phase !== 'choose') return;
-      if (choice.id === entry.id) {
-        recordSoundAttempt(word, true);
-        incrementStreak();
-        masterWord(word);
-        playSoundEffect('coin');
-        setPhase('won');
-        (async () => {
-          await speakWord(word);
-          await speakFeedback(isLast ? 'complete' : 'correct');
-          await new Promise((r) => setTimeout(r, 800));
-          advance();
-        })();
-      } else {
-        recordSoundAttempt(word, false);
-        recordWrong();
-        resetStreak();
-        playSoundEffect('wrong');
-        setWrongPick(choice.id);
-        (async () => {
-          await soundOut();
-          setWrongPick(null);
-        })();
-      }
-    },
-    [phase, entry.id, word, isLast, advance, incrementStreak, masterWord, resetStreak, recordWrong, recordSoundAttempt, soundOut],
-  );
+  };
 
   return (
-    <GameShell
-      complete={showCelebration}
-      onBack={onComplete}
-      onReplay={phase === 'look' ? undefined : () => soundOut()}
-      round={round}
-      totalRounds={words.length}
-      progressIcon="🔭"
-      bgClassName="from-indigo-500/60 via-purple-400/40 to-amber-200/50"
-    >
-      <div className="flex-1 flex flex-col items-center justify-center gap-6 py-2">
-        {/* Leni + prompt */}
-        <div className="flex flex-col items-center gap-1">
-          <EleniCharacter pose={phase === 'won' ? 'celebrating' : 'excited'} size={130} />
-          <p className="text-indigo-900 font-[Fredoka] font-bold text-2xl text-center px-4">
-            {phase === 'look'
-              ? 'Look through the telescope!'
-              : phase === 'won'
-                ? 'You read it!'
-                : 'What word is it?'}
-          </p>
-        </div>
-
-        {phase === 'look' ? (
-          <div className="flex flex-col items-center gap-5">
-            <motion.div
-              animate={{ rotate: [-4, 4, -4], y: [0, -6, 0] }}
-              transition={{ duration: 2, repeat: Infinity, ease: 'easeInOut' }}
-              className="text-[7rem] leading-none"
-            >
-              🔭
-            </motion.div>
-
-            {/* Letters appear one at a time as their sounds play */}
-            <div className="flex gap-3 min-h-[80px] items-center">
-              {looking
-                ? units.map((unit, i) => (
-                    <motion.span
-                      key={i}
-                      initial={{ scale: 0, opacity: 0 }}
-                      animate={i < revealed ? { scale: 1, opacity: 1 } : { scale: 0, opacity: 0 }}
-                      className="w-[72px] h-[80px] rounded-2xl bg-yellow-300 text-gray-800 text-6xl font-bold font-[Fredoka] lowercase shadow-lg flex items-center justify-center"
-                    >
-                      {unit.text}
-                    </motion.span>
-                  ))
-                : null}
-            </div>
-
-            {!looking && (
-              <PressButton
-                onClick={handleLook}
-                className="bg-gradient-to-br from-indigo-500 to-purple-500 text-white px-10 py-5 rounded-full text-2xl font-[Fredoka] flex items-center gap-2"
+    <GameShell {...flow.shell} words={words} onBack={onComplete}>
+      <Scene className="!px-3 !pt-3">
+        <div
+          ref={coast}
+          className="relative grid aspect-square w-full max-w-[min(26rem,44vh)] touch-none grid-cols-2 gap-3 rounded-[2.2rem] border-[7px] border-[#8A5A2B] bg-[#CFEAF5]/85 p-3 shadow-[0_10px_0_#5F3B19,0_20px_30px_rgba(0,0,0,0.3)]"
+          onPointerDown={(event) => lookAt(event.clientX, event.clientY)}
+          onPointerMove={(event) => { if (event.buttons || event.pointerType === 'touch') lookAt(event.clientX, event.clientY); }}
+        >
+          {choices.map((choice) => {
+            const clear = spot === choice.id || flow.won;
+            const state = tileState(flow, choice.id, choice.id === entry.id);
+            return (
+              <button
+                key={choice.id}
+                type="button"
+                aria-label={clear ? choice.text : 'Something in the mist'}
+                disabled={flow.won}
+                onClick={(event) => { if (event.detail === 0) { setSpot(choice.id); setLens(null); } }}
+                className={`relative grid min-h-0 place-items-center overflow-hidden rounded-[1.5rem] p-2 transition-colors ${state === 'right' ? 'bg-[#E5FBE0] ring-[6px] ring-[#8BE39D]' : 'bg-white/60'}`}
               >
-                <span className="text-3xl">🔭</span> Look!
-              </PressButton>
-            )}
-          </div>
-        ) : (
-          <div className="flex flex-col items-center gap-3">
-            {/* The word — big tappable letters, tap to hear each sound again */}
-            <div className="flex justify-center gap-3">
-              {units.map((unit, i) => (
-                <motion.button
-                  key={i}
-                  onClick={() => speakPhoneme(unit.phonemeId)}
-                  whileTap={{ scale: 0.9 }}
-                  className="w-[80px] h-[88px] rounded-3xl bg-yellow-300 text-gray-800 text-6xl font-bold font-[Fredoka] lowercase shadow-lg press-3d flex items-center justify-center"
+                <span
+                  className="pointer-events-none block h-full w-full min-h-0 transition-[filter,transform,opacity] duration-300"
+                  style={{
+                    filter: clear ? 'none' : 'blur(15px) saturate(0.35)',
+                    transform: clear ? 'scale(1)' : 'scale(0.82)',
+                    opacity: flow.won && choice.id !== entry.id ? 0.3 : clear ? 1 : 0.65,
+                  }}
                 >
-                  {unit.text}
-                </motion.button>
-              ))}
-            </div>
-            <p className="text-indigo-900/80 font-[Fredoka] text-sm text-center">
-              Tap a letter — or 🔊 Again — to hear it
-            </p>
-
-            {/* Big picture choices */}
-            <motion.div
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="grid grid-cols-3 gap-3 w-full max-w-md mx-auto px-1 mt-1"
-            >
-              {choices.map((choice) => {
-                const isAnswer = choice.id === entry.id;
-                const revealAnswer = (phase === 'won' || shouldReveal) && isAnswer;
-                return (
-                  <motion.button
-                    key={choice.id}
-                    onClick={() => pickChoice(choice)}
-                    disabled={phase === 'won'}
-                    animate={wrongPick === choice.id ? { x: [-8, 8, -8, 8, 0] } : {}}
-                    whileTap={{ scale: 0.92 }}
-                    className={`rounded-3xl p-2 shadow-xl bg-white press-3d flex items-center justify-center transition-all ${
-                      revealAnswer ? 'ring-4 ring-green-400 animate-hint-pulse scale-105' : ''
-                    }`}
-                  >
-                    <WordCard word={choice.text} size={96} />
-                  </motion.button>
-                );
-              })}
-            </motion.div>
-          </div>
-        )}
-      </div>
-
-      <CelebrationOverlay show={showCelebration} message="Eagle eyes!" onComplete={onComplete} />
+                  <WordCard word={choice.text} size="fill" />
+                </span>
+              </button>
+            );
+          })}
+          {lens && !flow.won && (
+            <motion.span
+              aria-hidden="true"
+              className="pointer-events-none absolute left-0 top-0 h-28 w-28 rounded-full border-[9px] border-[#C98B2B] shadow-[0_0_0_4px_#7A4E12,0_10px_18px_rgba(0,0,0,0.35),inset_0_0_18px_rgba(255,255,255,0.7)]"
+              initial={false}
+              animate={{ x: lens.x - 62, y: lens.y - 62 }}
+              transition={{ type: 'spring', stiffness: 520, damping: 34 }}
+            />
+          )}
+        </div>
+        <ElenisTurn mood={flow.mood} size="clamp(92px, 25vw, 150px)" className="mt-3">
+          <button type="button" onClick={() => { flow.cancel(); void sayAll(); }} aria-label="Hear the sounds" className="flex items-center gap-3">
+            <SpeakerIcon size={36} className="text-[var(--accent)]" />
+            {entry.units.map((_, index) => (
+              <motion.span
+                key={index}
+                animate={{ scale: lit === index ? 1.45 : 1, backgroundColor: lit === index ? '#FF8A1F' : '#CFE3EE' }}
+                className="h-7 w-7 rounded-full"
+              />
+            ))}
+          </button>
+        </ElenisTurn>
+      </Scene>
+      <Tray className="!pt-5">
+        <button
+          type="button"
+          disabled={!chosen || flow.won}
+          onClick={(event) => answer(event.currentTarget)}
+          className="chunky chunky-yes h-[4.6rem] w-full gap-3 text-2xl"
+        >
+          <CheckIcon size={34} />I found it!
+        </button>
+      </Tray>
     </GameShell>
   );
 }

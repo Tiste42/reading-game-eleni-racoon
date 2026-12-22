@@ -1,235 +1,91 @@
 'use client';
 
-import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import EleniCharacter from '@/components/eleni/EleniCharacter';
-import CelebrationOverlay from '@/components/ui/CelebrationOverlay';
+import { motion } from 'framer-motion';
+import { useMemo } from 'react';
+import { ElenisTurn, RoundEntrance, Scene, Tray } from '@/components/game/kit/parts';
+import { useGameFlow } from '@/components/game/kit/useGameFlow';
+import { SpeakerIcon } from '@/components/ui/Icons';
 import GameShell from '@/components/ui/GameShell';
 import WordCard from '@/components/ui/WordCard';
-import { useGameStore } from '@/lib/store';
-import { speak, speakPhoneme, speakFeedback, speakReveal } from '@/lib/speech';
-import { useComposedSpeech, useWrongAttempts } from '@/lib/useGameSpeech';
-import { playSoundEffect } from '@/lib/audio';
-import { getInitialSoundGroups } from '@/content/registry';
 import { buildSoundPictureCandidates } from '@/content/earlyRoundBuilders';
-import { useContentSession } from '@/lib/useContentSession';
+import { getInitialSoundGroups } from '@/content/registry';
 import { shuffleSeeded } from '@/lib/roundSelector';
+import { speakPhoneme, speakWord } from '@/lib/speech';
+import { useGameStore } from '@/lib/store';
+import { useContentSession } from '@/lib/useContentSession';
 
-interface BuiltRound {
-  words: string[];
-  oddIndex: number;
-  commonSound: string;
-}
+interface Props { worldId: number; onComplete: () => void }
 
-interface Props {
-  worldId: number;
-  onComplete: () => void;
-}
+const BALLOONS = ['#F0387B', '#22B8C0', '#FFB020'];
 
+/** Three balloons: two begin alike. Let the odd one float away. */
 export default function OddSoundOut({ worldId, onComplete }: Props) {
-  const [round, setRound] = useState(0);
-  const [phase, setPhase] = useState<'play' | 'won' | 'model'>('play');
-  const [wrongIdx, setWrongIdx] = useState<number | null>(null);
-  const [showCelebration, setShowCelebration] = useState(false);
-  const { completeGame, addCoins, incrementStreak, resetStreak, recordSoundAttempt, enabledContentPackIds } = useGameStore();
-  const candidates = useMemo(
-    () => buildSoundPictureCandidates(getInitialSoundGroups(enabledContentPackIds), 2, 1, 2),
-    [enabledContentPackIds],
-  );
+  const packs = useGameStore((state) => state.enabledContentPackIds);
+  const candidates = useMemo(() => buildSoundPictureCandidates(getInitialSoundGroups(packs), 2, 1, 2), [packs]);
   const session = useContentSession({
-    gameId: 'odd-one-out',
-    historyKey: 'world1-initial-sounds',
-    candidates,
-    count: 6,
-    getId: (candidate) => candidate.id,
+    gameId: 'odd-one-out', historyKey: 'world1-initial-sounds', candidates, count: 6, getId: (candidate) => candidate.id,
   });
-  const rounds: BuiltRound[] = useMemo(() => session.items.map((candidate, index) => {
-    const oddWord = candidate.distractorWords[0];
-    const words = shuffleSeeded([...candidate.targetWords, oddWord], `${session.seed}:items:${index}`);
-    return { words, oddIndex: words.indexOf(oddWord), commonSound: candidate.targetLetter };
-  }), [session]);
+  const rounds = useMemo(() => session.items.map((candidate, index) => ({
+    odd: candidate.distractorWords[0],
+    sound: candidate.targetLetter,
+    words: shuffleSeeded([...candidate.targetWords, candidate.distractorWords[0]], `${session.seed}:items:${index}`),
+  })), [session]);
 
-  const current = rounds[round];
-  const oddWord = current.words[current.oddIndex];
-  const isLast = round >= rounds.length - 1;
-
-  // Crystal-clear directions: hear each word first, then the question + the sound
-  const { activeOption, replay } = useComposedSpeech(
-    [
-      { say: 'Listen first... then tap the one that is different!' },
-      { pause: 250 },
-      { options: current.words },
-      { pause: 300 },
-      { say: 'Which one does not start with this sound?' },
-      { pause: 200 },
-      { phoneme: current.commonSound },
+  const flow = useGameFlow({
+    worldId, gameId: 'odd-one-out', total: rounds.length, coins: 8,
+    prompt: (round) => [
+      ...(round === 0 ? [{ say: 'Listen first... then tap the one that is different!' }, { pause: 200 }] : []),
+      { options: rounds[round].words }, { pause: 250 },
+      { say: 'Which one does not start with this sound?' }, { pause: 100 }, { phoneme: rounds[round].sound },
     ],
-    [round],
-  );
-
-  const { shouldReveal, recordWrong } = useWrongAttempts(round, 2);
-
-  const advance = useCallback(() => {
-    setPhase('play');
-    setWrongIdx(null);
-    if (isLast) {
-      completeGame(worldId, 'odd-one-out');
-      addCoins(8);
-      setShowCelebration(true);
-    } else {
-      setRound((r) => r + 1);
-    }
-  }, [isLast, worldId, completeGame, addCoins]);
-
-  // After 2 misses: spotlight the odd one, Leni says the answer, move on
-  const modeling = useRef(false);
-  useEffect(() => {
-    if (shouldReveal && phase === 'play' && !modeling.current) {
-      modeling.current = true;
-      setPhase('model');
-      (async () => {
-        await speakReveal(oddWord);
-        await new Promise((r) => setTimeout(r, 700));
-        modeling.current = false;
-        advance();
-      })();
-    }
-  }, [shouldReveal, phase, oddWord, advance]);
-
-  const handleChoice = useCallback(
-    (index: number) => {
-      if (phase !== 'play') return;
-
-      if (index === current.oddIndex) {
-        recordSoundAttempt(current.commonSound, true);
-        incrementStreak();
-        setPhase('won');
-        playSoundEffect('correct');
-        (async () => {
-          await speakFeedback(isLast ? 'complete' : 'correct');
-          await new Promise((r) => setTimeout(r, 600));
-          advance();
-        })();
-      } else {
-        recordSoundAttempt(current.commonSound, false);
-        recordWrong();
-        resetStreak();
-        setWrongIdx(index);
-        playSoundEffect('wrong');
-        // Teach, don't scold: replay the tapped word and the shared sound
-        (async () => {
-          await speak(current.words[index]);
-          await speakPhoneme(current.commonSound);
-          setWrongIdx(null);
-        })();
-      }
-    },
-    [phase, current, isLast, advance, recordWrong, resetStreak, incrementStreak, recordSoundAttempt],
-  );
+  });
+  const current = rounds[flow.round];
 
   return (
-    <GameShell
-      complete={showCelebration}
-      onBack={onComplete}
-      onReplay={replay}
-      round={round}
-      totalRounds={rounds.length}
-      progressIcon="🎺"
-      bgClassName="from-pink-500/75 to-orange-400/75"
-    >
-      <div className="flex-1 flex flex-col items-center justify-evenly py-2">
-        <EleniCharacter pose={phase === 'won' ? 'celebrating' : 'waving'} size={150} />
-        <div className="text-center px-2">
-          <p className="text-pink-800 font-[Fredoka] font-bold text-2xl leading-snug">
-            Which one does <span className="underline decoration-4 decoration-pink-400">NOT</span> start with...
-          </p>
-          <button
-            onClick={() => speakPhoneme(current.commonSound)}
-            className="mt-1 inline-flex items-center gap-2 bg-white/90 rounded-full px-5 py-2 shadow press-3d"
-          >
-            <span className="text-4xl font-bold font-[Fredoka] text-pink-600 lowercase">{current.commonSound}</span>
-            <span className="text-2xl">🔊</span>
+    <GameShell {...flow.shell} onBack={onComplete}>
+      <Scene className="!px-2">
+        <RoundEntrance id={flow.round} className="grid w-full max-w-xl grid-cols-3 gap-1">
+          {current.words.map((word, index) => {
+            const isOdd = word === current.odd;
+            const spoken = flow.activeOption === index && !flow.won;
+            return (
+              <motion.div
+                key={word}
+                animate={flow.won && isOdd ? { y: '-130%', x: index === 0 ? -30 : index === 2 ? 30 : 0, rotate: 8 } : { y: 0, x: 0, rotate: 0 }}
+                transition={flow.won && isOdd ? { duration: 1.5, ease: [0.5, 0, 0.8, 0.5] } : { duration: 0 }}
+                className="flex flex-col items-center"
+                style={{ marginTop: index === 1 ? 0 : 34 }}
+              >
+                <button
+                  type="button"
+                  aria-label={word}
+                  data-state={flow.wrongKey === word ? 'wrong' : 'idle'}
+                  disabled={flow.won}
+                  onClick={(event) => {
+                    if (isOdd) flow.win({ skill: current.sound, at: event.currentTarget, say: () => speakWord(word) });
+                    else flow.miss({ key: word, skill: current.sound, say: async () => { await speakWord(word); await speakPhoneme(current.sound); } });
+                  }}
+                  className="tile balloon aspect-[5/6] w-full max-w-[11rem] flex-col !rounded-[50%_50%_48%_48%] p-[13%] pb-[20%]"
+                  style={{ background: BALLOONS[index], ['--tile-edge' as string]: 'rgba(0,0,0,0.18)', outline: spoken ? '6px solid var(--glow)' : undefined }}
+                >
+                  <span className="grid aspect-square w-full place-items-center rounded-full bg-white/95 p-[10%]"><WordCard word={word} size="fill" /></span>
+                </button>
+                <svg aria-hidden="true" viewBox="0 0 30 110" className="mt-1 h-24 w-7">
+                  <path d="M9 9 L15 0 L21 9Z" fill={BALLOONS[index]} />
+                  <path d="M15 9 C 4 40, 26 60, 14 108" fill="none" stroke="#fff" strokeWidth="3" />
+                </svg>
+              </motion.div>
+            );
+          })}
+        </RoundEntrance>
+      </Scene>
+      <Tray className="!pb-0 !pt-3">
+        <ElenisTurn mood={flow.mood} size="clamp(140px, 38vw, 210px)">
+          <button type="button" aria-label="Hear the sound" onClick={() => { flow.cancel(); void speakPhoneme(current.sound); }} className="grid h-20 w-24 place-items-center text-[var(--accent)]">
+            <SpeakerIcon size={62} />
           </button>
-        </div>
-
-        {/* Stage — sized to fit phones (3 cards always fit the width) */}
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={round}
-            initial={{ scale: 0.6, opacity: 0 }}
-            animate={{ scale: 1, opacity: 1 }}
-            exit={{ scale: 0.6, opacity: 0 }}
-            className="relative w-full"
-          >
-            <div className="flex gap-3 items-end justify-center w-full px-1">
-              {current.words.map((word, i) => {
-                const isOdd = i === current.oddIndex;
-                const isBeingSpoken = activeOption === i;
-                const revealThis = phase === 'model' && isOdd;
-                const wonThis = phase === 'won' && isOdd;
-                const isWrongTap = wrongIdx === i;
-
-                return (
-                  <div key={`${round}-${word}-${i}`} className="flex flex-col items-center flex-1 max-w-[136px] min-w-0">
-                    <motion.button
-                      onClick={() => handleChoice(i)}
-                      disabled={phase !== 'play'}
-                      animate={
-                        wonThis
-                          ? { y: [0, -24, 0], rotate: [0, -12, 12, 0], scale: 1.15 }
-                          : isWrongTap
-                            ? { x: [-7, 7, -7, 0] }
-                            : isBeingSpoken
-                              ? { y: [0, -10, 0], scale: 1.08 }
-                              : {}
-                      }
-                      transition={
-                        wonThis
-                          ? { duration: 0.5, repeat: 2 }
-                          : isBeingSpoken
-                            ? { duration: 0.4, repeat: Infinity }
-                            : { duration: 0.35 }
-                      }
-                      whileTap={{ scale: 0.9 }}
-                      className={`w-full aspect-[8/9] rounded-3xl shadow-xl flex flex-col items-center justify-center gap-1 bg-white/95 press-3d ${
-                        wonThis || revealThis
-                          ? 'ring-4 ring-green-400'
-                          : isBeingSpoken
-                            ? 'ring-4 ring-blue-400'
-                            : ''
-                      } ${revealThis ? 'animate-hint-pulse' : ''}`}
-                    >
-                      <WordCard word={word} size={76} />
-                      {(wonThis || revealThis) && (
-                        <motion.span initial={{ scale: 0 }} animate={{ scale: 1 }} className="text-xl">
-                          🌟
-                        </motion.span>
-                      )}
-                    </motion.button>
-                    {/* podium */}
-                    <div className="w-3/4 h-3 mt-1 rounded bg-amber-700/50" />
-                  </div>
-                );
-              })}
-            </div>
-          </motion.div>
-        </AnimatePresence>
-
-        <AnimatePresence>
-          {phase === 'won' && (
-            <motion.p
-              initial={{ scale: 0 }}
-              animate={{ scale: 1 }}
-              exit={{ opacity: 0 }}
-              className="text-xl text-yellow-200 font-bold font-[Fredoka]"
-            >
-              {oddWord} starts with a different sound!
-            </motion.p>
-          )}
-        </AnimatePresence>
-      </div>
-
-      <CelebrationOverlay show={showCelebration} message="Great listening!" onComplete={onComplete} />
+        </ElenisTurn>
+      </Tray>
     </GameShell>
   );
 }

@@ -2,8 +2,8 @@
 
 import { motion } from 'framer-motion';
 import { useRouter } from 'next/navigation';
-import EleniCharacter from '@/components/eleni/EleniCharacter';
 import MusicToggle from '@/components/ui/MusicToggle';
+import { BackIcon, PlayIcon } from '@/components/ui/Icons';
 import { BOOKS, getBookCoverPath } from '@/lib/books';
 
 export default function LibraryPage() {
@@ -13,26 +13,18 @@ export default function LibraryPage() {
     <div className="min-h-screen px-4 py-6 relative overflow-hidden">
       {/* Background */}
       <div className="absolute inset-0 z-0 pointer-events-none">
-        <div className="absolute inset-0 bg-gradient-to-b from-amber-100 via-orange-50 to-amber-200" />
+        <div className="absolute inset-0 bg-[#F4DDB4]" />
+        <div className="absolute inset-0 bg-[repeating-linear-gradient(180deg,transparent_0_168px,rgba(148,88,38,0.28)_168px_180px)]" />
       </div>
 
       {/* Top bar */}
       <div className="flex items-center justify-between mb-6 relative z-10">
-        <div className="flex items-center gap-3">
-          <motion.button
-            whileTap={{ scale: 0.9 }}
-            onClick={() => router.push('/')}
-            className="w-12 h-12 rounded-full bg-white/60 flex items-center justify-center text-xl shadow-md"
-            aria-label="Back to map"
-          >
-            ←
-          </motion.button>
-          <EleniCharacter pose="standing" size={60} animate={false} />
-          <span className="text-2xl font-bold font-[Fredoka] text-amber-800">
-            Lini&apos;s Library
-          </span>
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={() => router.push('/')} className="hud-button h-12 w-12" aria-label="Back to map"><BackIcon size={28} /></button>
+          <img src="/images/art/eleni/eleni-reading.webp" alt="" className="h-16 w-16 object-contain" />
+          <h1 className="font-display whitespace-nowrap text-[1.35rem] font-bold leading-tight sm:text-3xl text-[#6B3A12]">Leni&apos;s Library</h1>
         </div>
-        <MusicToggle className="w-10 h-10 text-lg" />
+        <MusicToggle className="h-11 w-11" />
       </div>
 
       {/* Book grid */}
@@ -79,7 +71,7 @@ export default function LibraryPage() {
                       by {book.author} · {book.pageCount} pages
                     </span>
                   </div>
-                  <span className="text-3xl text-white/80">📖</span>
+                  <span className="grid h-14 w-14 shrink-0 place-items-center rounded-full bg-white text-[#C2571B]"><PlayIcon size={32} /></span>
                 </div>
               </motion.button>
 
@@ -92,8 +84,8 @@ export default function LibraryPage() {
                   className="mt-3 block w-full rounded-2xl overflow-hidden shadow-lg bg-gradient-to-r from-indigo-500 to-purple-500 active:scale-[0.98] transition-transform"
                 >
                   <div className="flex items-center gap-3 p-3">
-                    <div className="w-12 h-12 rounded-xl bg-white/20 flex items-center justify-center text-2xl shrink-0">
-                      ▶️
+                    <div className="w-12 h-12 rounded-xl bg-white/20 flex items-center justify-center text-white shrink-0">
+                      <PlayIcon size={26} />
                     </div>
                     <div>
                       <span className="text-sm font-bold font-[Fredoka] text-white block">
@@ -117,7 +109,7 @@ export default function LibraryPage() {
                     className="inline-flex items-center gap-1 text-sm font-[Nunito] text-amber-700 underline underline-offset-2 hover:text-amber-900"
                     onClick={(e) => e.stopPropagation()}
                   >
-                    📦 Get on Amazon
+                    Get on Amazon
                   </a>
                 </div>
               )}

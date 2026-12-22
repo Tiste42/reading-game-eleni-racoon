@@ -1,141 +1,137 @@
 'use client';
 
-import { motion, AnimatePresence } from 'framer-motion';
-import { useEffect, useState } from 'react';
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { useEffect } from 'react';
 import EleniCharacter from '@/components/eleni/EleniCharacter';
+import WordCard from '@/components/ui/WordCard';
+import { CoinIcon, HeartIcon, MapIcon, PlayIcon, StarIcon } from '@/components/ui/Icons';
+import { celebrateFx } from '@/components/fx/fx';
+import { useWorldContext } from '@/lib/WorldContext';
+import { HEART_WORDS } from '@/content/learningIntegrity';
 import { playSoundEffect } from '@/lib/audio';
+import { speakClip, speakWord } from '@/lib/speech';
+
+/** Heart words have no picture to show. */
+const HEART = new Set<string>(HEART_WORDS.map((entry) => entry.word));
 
 interface CelebrationOverlayProps {
   show: boolean;
-  onComplete?: () => void;
-  type?: 'stars' | 'coins' | 'levelUp';
+  onMap: () => void;
+  total: number;
+  coins: number;
+  /** Words met in this game. Tap one to hear it again. */
+  words?: string[];
   message?: string;
+  /** Companion art unlocked by a boss. */
+  companion?: string;
 }
 
-const CONFETTI = ['🎉', '🎊', '⭐', '🌟', '✨', '💫', '🎈', '🍬', '🌸'];
-
-interface Particle {
-  id: number;
-  emoji: string;
-  x: number;
-  delay: number;
-  duration: number;
-  size: number;
-  drift: number;
-}
-
-export default function CelebrationOverlay({
-  show,
-  onComplete,
-  type = 'stars',
-  message,
-}: CelebrationOverlayProps) {
-  const [particles, setParticles] = useState<Particle[]>([]);
+/**
+ * The end of a game is a doorway, not a wall: she sees what she practised and one
+ * big button carries her straight into the next game.
+ */
+export default function CelebrationOverlay({ show, onMap, total, coins, words = [], message, companion }: CelebrationOverlayProps) {
+  const { next } = useWorldContext();
+  const calm = useReducedMotion();
 
   useEffect(() => {
-    if (show) {
-      playSoundEffect('celebrate');
-      setParticles(
-        Array.from({ length: 36 }, (_, i) => ({
-          id: i,
-          emoji: CONFETTI[Math.floor(Math.random() * CONFETTI.length)],
-          x: Math.random() * 100,
-          delay: Math.random() * 0.7,
-          duration: 1.8 + Math.random() * 1.2,
-          size: 22 + Math.random() * 26,
-          drift: (Math.random() - 0.5) * 200,
-        })),
-      );
-
-      const timer = setTimeout(() => {
-        onComplete?.();
-      }, 3000);
-      return () => clearTimeout(timer);
-    }
-  }, [show, onComplete]);
+    if (!show) return;
+    playSoundEffect('celebrate');
+    celebrateFx();
+    const again = setTimeout(celebrateFx, 900);
+    const voice = setTimeout(() => { void speakClip(companion ? 'new-companion' : 'you-did-it'); }, 700);
+    return () => { clearTimeout(again); clearTimeout(voice); };
+  }, [show, companion]);
 
   return (
     <AnimatePresence>
       {show && (
         <motion.div
-          className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none"
+          className="fixed inset-0 z-[60] flex flex-col items-center justify-center overflow-hidden px-5"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
         >
-          {/* soft radial glow behind the card */}
-          <motion.div
-            className="absolute inset-0"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            style={{ background: 'radial-gradient(circle at 50% 45%, rgba(255,235,150,0.55), rgba(255,255,255,0) 60%)' }}
-          />
-
-          {particles.map((p) => (
-            <motion.span
-              key={p.id}
-              className="absolute"
-              style={{ left: `${p.x}%`, top: '-8%', fontSize: p.size }}
-              initial={{ y: 0, x: 0, opacity: 1, scale: 0 }}
-              animate={{
-                y: '115vh',
-                x: p.drift,
-                opacity: [1, 1, 0.9, 0],
-                scale: [0, 1.4, 1, 0.9],
-                rotate: (Math.random() - 0.5) * 540,
-              }}
-              transition={{ duration: p.duration, delay: p.delay, ease: 'easeIn' }}
-            >
-              {p.emoji}
-            </motion.span>
-          ))}
+          <div className="absolute inset-0 bg-[var(--tray)]/90" />
+          <div aria-hidden="true" className={`sunburst absolute left-1/2 top-[34%] h-[170vmax] w-[170vmax] ${calm ? '' : 'sunburst-spin'}`} />
 
           <motion.div
-            className="relative z-10 flex flex-col items-center"
-            initial={{ scale: 0, y: 40 }}
-            animate={{ scale: 1, y: 0 }}
-            exit={{ scale: 0, y: 40 }}
-            transition={{ type: 'spring', stiffness: 260, damping: 18 }}
+            className="relative flex items-end"
+            initial={{ y: 120, scale: 0.6 }}
+            animate={{ y: 0, scale: 1 }}
+            transition={{ type: 'spring', stiffness: 240, damping: 15 }}
           >
-            <motion.div
-              animate={{ y: [0, -14, 0] }}
-              transition={{ duration: 0.5, repeat: Infinity, ease: 'easeInOut' }}
-            >
-              <EleniCharacter pose="celebrating" size={150} animate={false} />
-            </motion.div>
-
-            {message && (
-              <div className="bg-white/95 rounded-3xl px-8 py-5 shadow-2xl border-4 border-amber-300 -mt-4">
-                <p className="text-3xl font-bold text-center font-[Fredoka] text-amber-600">
-                  {message}
-                </p>
-                {type === 'stars' && (
-                  <div className="flex justify-center gap-2 mt-2">
-                    {[1, 2, 3].map((i) => (
-                      <motion.span
-                        key={i}
-                        className="text-4xl"
-                        initial={{ scale: 0, rotate: -90 }}
-                        animate={{ scale: [0, 1.5, 1], rotate: 0 }}
-                        transition={{ delay: 0.3 + i * 0.18, type: 'spring', stiffness: 300 }}
-                      >
-                        ⭐
-                      </motion.span>
-                    ))}
-                  </div>
-                )}
-                {type === 'coins' && (
-                  <motion.div
-                    className="flex justify-center gap-1 mt-2 text-3xl"
-                    initial={{ scale: 0 }}
-                    animate={{ scale: 1 }}
-                    transition={{ delay: 0.4, type: 'spring' }}
-                  >
-                    🪙🪙🪙
-                  </motion.div>
-                )}
-              </div>
+            <EleniCharacter pose="celebrating" costume={null} size="min(46vw, 28vh, 260px)" />
+            {companion && (
+              <motion.img
+                src={`/images/art/companions/companion-${companion}.webp`}
+                alt={companion}
+                className="-ml-6 h-[min(34vw,20vh,190px)] w-auto"
+                initial={{ scale: 0, rotate: -30 }}
+                animate={{ scale: 1, rotate: 0 }}
+                transition={{ delay: 0.5, type: 'spring', stiffness: 220, damping: 11 }}
+              />
             )}
+          </motion.div>
+
+          <motion.div
+            className="relative -mt-3 w-full max-w-sm rounded-[2rem] bg-[var(--tile)] px-5 pb-5 pt-6 text-center shadow-[0_10px_0_var(--tile-edge),0_24px_50px_rgba(0,0,0,0.35)]"
+            initial={{ y: 60, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            transition={{ delay: 0.12, type: 'spring', stiffness: 260, damping: 20 }}
+          >
+            <div className="absolute inset-x-0 -top-7 flex justify-center gap-1 text-[var(--glow)]" aria-hidden="true">
+              {[0, 1, 2].map((i) => (
+                <motion.span
+                  key={i}
+                  className="drop-shadow-[0_4px_0_rgba(0,0,0,0.22)]"
+                  style={{ marginTop: i === 1 ? -14 : 0 }}
+                  initial={{ scale: 0, rotate: -120 }}
+                  animate={{ scale: 1, rotate: i === 0 ? -12 : i === 2 ? 12 : 0 }}
+                  transition={{ delay: 0.35 + i * 0.16, type: 'spring', stiffness: 320, damping: 12 }}
+                >
+                  <StarIcon size={i === 1 ? 62 : 48} />
+                </motion.span>
+              ))}
+            </div>
+
+            {message && <p className="mt-3 font-display text-2xl font-bold leading-tight text-[var(--ink)]">{message}</p>}
+            <div className={`flex items-center justify-center gap-3 font-display text-[var(--ink)] ${message ? 'mt-1' : 'mt-4'}`}>
+              <span className="flex items-center gap-1.5 text-2xl font-bold"><CoinIcon size={30} />+{coins}</span>
+              <span className="text-sm font-semibold opacity-60">{total} / {total} complete</span>
+            </div>
+
+            {words.length > 0 && (
+              <ul className="mt-3 flex flex-wrap justify-center gap-2">
+                {words.slice(0, 6).map((word, i) => (
+                  <motion.li key={word} initial={{ scale: 0 }} animate={{ scale: 1 }} transition={{ delay: 0.6 + i * 0.08, type: 'spring', stiffness: 320, damping: 16 }}>
+                    <button
+                      type="button"
+                      onClick={() => speakWord(word)}
+                      className="flex w-[4.7rem] flex-col items-center rounded-2xl bg-black/[0.045] px-1 pb-1 pt-1.5"
+                    >
+                      {HEART.has(word) ? <span className="grid h-11 place-items-center text-[#F0387B]"><HeartIcon size={34} /></span> : <WordCard word={word} size={44} />}
+                      <span className="font-display text-base font-bold leading-tight text-[var(--ink)]">{word}</span>
+                    </button>
+                  </motion.li>
+                ))}
+              </ul>
+            )}
+
+            <div className="mt-4 flex items-stretch gap-3">
+              <button type="button" onClick={onMap} aria-label="Back to the map" className="chunky chunky-plain h-[4.5rem] w-[4.5rem] shrink-0">
+                <MapIcon size={34} />
+              </button>
+              <button type="button" onClick={next ? next.go : onMap} className="chunky chunky-accent chunky-invite h-[4.5rem] min-w-0 flex-1 gap-2 px-3 text-xl">
+                {next && (
+                  <span className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-white/90 p-1.5">
+                    <img src={next.picture} alt="" className="h-full w-full object-contain" />
+                  </span>
+                )}
+                <span className="line-clamp-2 min-w-0 text-left leading-[1.05]">{next ? next.label : 'Keep going'}</span>
+                <PlayIcon size={26} className="shrink-0" />
+              </button>
+            </div>
           </motion.div>
         </motion.div>
       )}

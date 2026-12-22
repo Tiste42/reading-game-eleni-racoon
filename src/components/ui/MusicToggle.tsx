@@ -1,9 +1,10 @@
 'use client';
 
+import { MusicIcon } from '@/components/ui/Icons';
 import { useGameStore } from '@/lib/store';
 import { startBackgroundMusic, stopBackgroundMusic } from '@/lib/audio';
 
-export default function MusicToggle({ className = '' }: { className?: string }) {
+export default function MusicToggle({ className = 'h-11 w-11' }: { className?: string }) {
   const musicEnabled = useGameStore((s) => s.musicEnabled);
   const toggleMusic = useGameStore((s) => s.toggleMusic);
   const currentWorld = useGameStore((s) => s.currentWorld);
@@ -21,15 +22,14 @@ export default function MusicToggle({ className = '' }: { className?: string }) 
 
   return (
     <button
+      type="button"
       onClick={handleToggle}
-      className={`rounded-full bg-white/60 flex items-center justify-center shadow-md relative ${className}`}
+      className={`hud-button relative ${className}`}
       aria-label={musicEnabled ? 'Turn off music' : 'Turn on music'}
     >
-      <span>{'\u{1F3B5}'}</span>
+      <MusicIcon size={22} />
       {!musicEnabled && (
-        <span className="absolute inset-0 flex items-center justify-center">
-          <span className="w-[70%] h-0.5 bg-red-500 rotate-45 rounded-full" />
-        </span>
+        <span aria-hidden="true" className="absolute h-1 w-[62%] rotate-45 rounded-full bg-[#E5384F] ring-2 ring-white" />
       )}
     </button>
   );

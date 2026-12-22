@@ -1,3 +1,22 @@
+# Next-level upgrade — 2026-12-21
+
+Success: no game gives its answer away, every game plays from first tap to
+celebration to next game without a dead end, art and motion look professional,
+and blending is the clear thread. Existing saves keep working.
+
+- [x] One shared game kit (`src/components/game/kit`): same rhythm, feedback and tiles in all 30 games and 6 finales
+- [x] New mechanics: finger-slide blending, drag-to-build words, tracing, sand rubbing, telescope, potion swaps, comic, postcard
+- [x] Prompts, retries and layouts checked for answer leaks; a miss replays the question or her own choice
+- [x] New blend words (sun, pig, nut, bus, top, hug) and 17 one-letter word chains; stretchy-start words open each blending session
+- [x] Parent page: "Letter sounds she knows" grid unlocks blending words straight away
+- [x] New title, map, world trails, shop with a toybox, library, prerequisite screen
+- [x] Landscape tablets: scene left, answers right, so nothing sits below the fold
+- [x] Every game and finale played to its end by a script, wrong answers included: phone + landscape (Chromium), iPad size (WebKit)
+- [x] Real touch gestures: slide, drag, trace, rub
+- [x] Typecheck, lint, 45 unit tests, content validation, production build, e2e (Chromium 37 passed / 1 skipped; WebKit audio specs passed)
+- [ ] Listen on a real iPad/phone: sliding blends (`public/audio/stretch`) are stretched from the approved recordings and nobody has heard them yet
+- [ ] New narration needs a real ElevenLabs key in `.env.local` (current value is a key ID, not an `sk_` key)
+
 # Phoneme library regression — 2026-09-09
 
 - [x] Locate replacement of original library recordings in commit 1369321

@@ -7,6 +7,7 @@ type AudioProbe = {
     src: string;
     resolved: boolean;
     ended: boolean;
+    stoppedAfterSound: boolean;
     paused: boolean;
     currentTime: number;
   }>;
@@ -60,6 +61,7 @@ async function installAudioProbe(page: Page) {
         src: media.currentSrc || media.src,
         resolved: false,
         ended: false,
+        stoppedAfterSound: false,
         paused: true,
         currentTime: 0,
       };
@@ -68,6 +70,10 @@ async function installAudioProbe(page: Page) {
         entry.ended = true;
         entry.paused = media.paused;
         entry.currentTime = media.currentTime;
+      }, { once: true });
+      // Letter sounds stop where the voice stops, before the recording's silent tail.
+      media.addEventListener('pause', () => {
+        if (media.currentTime > 0.05) entry.stoppedAfterSound = true;
       }, { once: true });
       const result = play.apply(this, args);
       void result?.then(() => {
@@ -129,7 +135,8 @@ async function waitForAutomaticSpeechToFinish(page: Page, projectName: string) {
   if (projectName === 'webkit-tablet') {
     await expect.poll(async () => {
       const speech = (await probe(page)).mediaPlays.filter((entry) => entry.channel === 'speech');
-      return speech.length >= 2 && speech[speech.length - 1].ended;
+      const last = speech[speech.length - 1];
+      return speech.length >= 2 && (last.ended || last.stoppedAfterSound);
     }, { timeout: 15_000 }).toBe(true);
   } else {
     await expect.poll(async () => {

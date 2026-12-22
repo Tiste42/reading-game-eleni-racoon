@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import BackgroundMusic from '@/components/BackgroundMusic';
 import VersionWatcher from '@/components/VersionWatcher';
+import FxCanvas from '@/components/fx/FxCanvas';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -41,6 +42,7 @@ export default function RootLayout({
         <VersionWatcher />
         <BackgroundMusic />
         {children}
+        <FxCanvas />
       </body>
     </html>
   );

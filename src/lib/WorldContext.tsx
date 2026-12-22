@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useContext } from 'react';
+import { createContext, useContext, useMemo } from 'react';
 import type { EleniCostume } from '@/components/eleni/EleniCharacter';
 
 const WORLD_COSTUMES: Record<number, EleniCostume> = {
@@ -12,16 +12,34 @@ const WORLD_COSTUMES: Record<number, EleniCostume> = {
   6: 'surfer',
 };
 
-const WorldContext = createContext<{ worldId: number; costume?: EleniCostume }>({
-  worldId: 0,
-});
+export interface NextStop {
+  /** What the big button leads to, e.g. the next game's picture. */
+  picture: string;
+  label: string;
+  go: () => void;
+}
 
-export function WorldProvider({ worldId, children }: { worldId: number; children: React.ReactNode }) {
-  return (
-    <WorldContext.Provider value={{ worldId, costume: WORLD_COSTUMES[worldId] }}>
-      {children}
-    </WorldContext.Provider>
+interface WorldContextValue {
+  worldId: number;
+  costume?: EleniCostume;
+  gameId?: string;
+  /** Where play continues after this game, when there is somewhere to go. */
+  next?: NextStop;
+}
+
+const WorldContext = createContext<WorldContextValue>({ worldId: 0 });
+
+export function WorldProvider({ worldId, gameId, next, children }: {
+  worldId: number;
+  gameId?: string;
+  next?: NextStop;
+  children: React.ReactNode;
+}) {
+  const value = useMemo(
+    () => ({ worldId, costume: WORLD_COSTUMES[worldId], gameId, next }),
+    [worldId, gameId, next],
   );
+  return <WorldContext.Provider value={value}>{children}</WorldContext.Provider>;
 }
 
 export function useWorldContext() {

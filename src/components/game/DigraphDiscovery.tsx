@@ -1,16 +1,18 @@
 'use client';
 
-import { useState, useCallback, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import EleniCharacter from '@/components/eleni/EleniCharacter';
-import CelebrationOverlay from '@/components/ui/CelebrationOverlay';
+import { useState } from 'react';
+import Draggable from '@/components/game/kit/Draggable';
+import { ElenisTurn, RoundEntrance, Scene, Tray } from '@/components/game/kit/parts';
+import { tileState, useGameFlow } from '@/components/game/kit/useGameFlow';
+import { SpeakerIcon } from '@/components/ui/Icons';
 import GameShell from '@/components/ui/GameShell';
-import { useGameStore } from '@/lib/store';
-import { speakPhoneme, speakWord, speakFeedback, speakReveal } from '@/lib/speech';
-import { useGameSpeech, useWrongAttempts } from '@/lib/useGameSpeech';
-import { playSoundEffect } from '@/lib/audio';
-import { useContentSession } from '@/lib/useContentSession';
+import WordCard from '@/components/ui/WordCard';
+import { hasChildIdentifiablePicture } from '@/content/pictureQuality';
 import { selectTargets, shuffleSeeded } from '@/lib/roundSelector';
+import { speakPhoneme, speakWord } from '@/lib/speech';
+import { useGameStore } from '@/lib/store';
+import { useContentSession } from '@/lib/useContentSession';
 
 type Digraph = 'sh' | 'ch' | 'th';
 type DigraphPhoneme = Digraph | 'th-voiced';
@@ -31,15 +33,8 @@ const DIGRAPH_WORDS: DigraphWord[] = [
   { word: 'that', digraph: 'th', phonemeId: 'th-voiced' },
   { word: 'them', digraph: 'th', phonemeId: 'th-voiced' },
 ];
-
 const OPTIONS: Digraph[] = ['sh', 'ch', 'th'];
-
-const DIGRAPH_STYLE: Record<Digraph, string> = {
-  sh: 'bg-sky-100 text-sky-800 ring-sky-300',
-  ch: 'bg-emerald-100 text-emerald-800 ring-emerald-300',
-  th: 'bg-violet-100 text-violet-800 ring-violet-300',
-};
-
+const LAMPS: Record<Digraph, string> = { sh: '#2F9FD0', ch: '#2FA36B', th: '#8A5BD6' };
 const digraphWordId = (entry: DigraphWord) => entry.word;
 
 function selectBalancedRounds(
@@ -60,161 +55,76 @@ function selectBalancedRounds(
   return shuffleSeeded(rounds, `${options.seed}:balanced`).slice(0, options.count);
 }
 
-interface Props {
-  worldId: number;
-  onComplete: () => void;
-}
+interface Props { worldId: number; onComplete: () => void }
 
-type Phase = 'pick' | 'won';
-
+/** Two letters, one sound. Pour the right pair out of its lamp to start the word. */
 export default function DigraphDiscovery({ worldId, onComplete }: Props) {
-  const [round, setRound] = useState(0);
-  const [phase, setPhase] = useState<Phase>('pick');
-  const [wrongPick, setWrongPick] = useState<string | null>(null);
-  const [showCelebration, setShowCelebration] = useState(false);
-  const { completeGame, addCoins, masterWord, teachPhoneme, incrementStreak, resetStreak, recordSoundAttempt } = useGameStore();
   const session = useContentSession({
-    gameId: 'digraph-discovery',
-    candidates: DIGRAPH_WORDS,
-    count: 6,
-    getId: digraphWordId,
-    selectItems: selectBalancedRounds,
+    gameId: 'digraph-discovery', candidates: DIGRAPH_WORDS, count: 6, getId: digraphWordId, selectItems: selectBalancedRounds,
   });
   const rounds = session.items;
+  const masterWord = useGameStore((state) => state.masterWord);
+  const teachPhoneme = useGameStore((state) => state.teachPhoneme);
+  const [over, setOver] = useState(false);
+  const flow = useGameFlow({
+    worldId, gameId: 'digraph-discovery', total: rounds.length, coins: 10,
+    prompt: (round) => [{ say: `The word is ${rounds[round].word}. Which two letters make the special sound? Is it sh, ch, or th?` }],
+  });
+  const { word, digraph, phonemeId } = rounds[flow.round];
 
-  const current = rounds[round];
-  const { word, digraph, phonemeId } = current;
-  const rest = word.slice(2);
-  const isLast = round >= rounds.length - 1;
-
-  useEffect(() => {
-    setPhase('pick');
-    setWrongPick(null);
-  }, [round]);
-
-  // Recorded line: "The word is ship. Which two letters make the special sound? ..."
-  const { replay } = useGameSpeech(
-    phase === 'pick'
-      ? `The word is ${word}. Which two letters make the special sound? Is it sh, ch, or th?`
-      : null,
-    [round, phase],
-  );
-
-  const { shouldReveal, recordWrong } = useWrongAttempts(round, 2);
-
-  const advance = useCallback(() => {
-    if (isLast) {
-      completeGame(worldId, 'digraph-discovery');
-      addCoins(10);
-      setShowCelebration(true);
+  const choose = (pick: Digraph, element: Element | null) => {
+    if (pick === digraph) {
+      teachPhoneme(phonemeId);
+      masterWord(word);
+      flow.win({ skill: phonemeId, at: element, say: async () => { await speakPhoneme(phonemeId); await speakWord(word); } });
     } else {
-      setRound((r) => r + 1);
+      // The sound she picked, then the word: she can hear that it is not in there.
+      flow.miss({ key: pick, skill: phonemeId, say: async () => { await speakPhoneme(pick); await speakWord(word); } });
     }
-  }, [isLast, worldId, completeGame, addCoins]);
-
-  const celebrate = useCallback(async () => {
-    setPhase('won');
-    await speakPhoneme(phonemeId);
-    await speakWord(word);
-    await speakFeedback(isLast ? 'complete' : 'correct');
-    await new Promise((r) => setTimeout(r, 800));
-    advance();
-  }, [phonemeId, word, isLast, advance]);
-
-  useEffect(() => {
-    if (shouldReveal && phase === 'pick') {
-      (async () => {
-        recordSoundAttempt(phonemeId, false);
-        await speakReveal(phonemeId);
-        await celebrate();
-      })();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shouldReveal, phase]);
-
-  const pick = useCallback(
-    (d: Digraph) => {
-      if (phase !== 'pick') return;
-      if (d === digraph) {
-        recordSoundAttempt(phonemeId, true);
-        teachPhoneme(phonemeId);
-        incrementStreak();
-        masterWord(word);
-        playSoundEffect('coin');
-        celebrate();
-      } else {
-        recordSoundAttempt(phonemeId, false);
-        recordWrong();
-        resetStreak();
-        playSoundEffect('wrong');
-        setWrongPick(d);
-        // Re-teach: play the sound she picked, so she hears it's not in the word
-        (async () => {
-          await speakPhoneme(d);
-          await speakWord(word);
-          setWrongPick(null);
-        })();
-      }
-    },
-    [phase, digraph, phonemeId, word, celebrate, incrementStreak, masterWord, teachPhoneme, resetStreak, recordWrong, recordSoundAttempt],
-  );
+  };
 
   return (
-    <GameShell
-      complete={showCelebration}
-      onBack={onComplete}
-      onReplay={replay}
-      round={round}
-      totalRounds={rounds.length}
-      progressIcon="🔮"
-      bgClassName="from-red-300/60 to-amber-300/50"
-    >
-      <div className="flex-1 flex flex-col items-center justify-between py-2">
-        {/* Leni + prompt */}
-        <div className="flex flex-col items-center">
-          <EleniCharacter pose={phase === 'won' ? 'celebrating' : 'excited'} size={120} />
-          <p className="text-red-900 font-[Fredoka] font-bold text-2xl text-center px-3">
-            Two letters, one special sound — which team starts it?
-          </p>
+    <GameShell {...flow.shell} onBack={onComplete}>
+      <Scene className="!justify-end">
+        <div className="mb-auto mt-6 h-[clamp(96px,26vw,150px)]">
+          {flow.won && hasChildIdentifiablePicture(word) && (
+            <motion.div initial={{ scale: 0, y: 120 }} animate={{ scale: 1, y: 0 }} transition={{ type: 'spring', stiffness: 240, damping: 14 }} className="bubble h-full p-3">
+              <WordCard word={word} size="fill" className="aspect-square !w-auto" />
+            </motion.div>
+          )}
         </div>
-
-        {/* The word, digraph slot highlighted */}
-        <div className="flex flex-col items-center gap-2">
-          <div className="bg-white rounded-3xl px-6 py-5 shadow-xl flex items-center gap-1">
-            <span
-              className={`rounded-2xl px-3 py-1 text-7xl font-bold font-[Fredoka] lowercase transition-colors ${
-                phase === 'won' ? DIGRAPH_STYLE[digraph] + ' ring-4' : 'bg-amber-100 text-amber-300 border-4 border-dashed border-amber-300'
-              }`}
+        <RoundEntrance id={flow.round} className="flex items-center gap-2 rounded-[2rem] border-b-[9px] border-[#C98C43] bg-[#FFF1D2] px-5 py-4 shadow-[0_14px_24px_rgba(0,0,0,0.32)]">
+          <span
+            data-drop={flow.won ? undefined : 'start'}
+            className={`grid h-[clamp(84px,23vw,120px)] w-[clamp(104px,31vw,160px)] place-items-center rounded-[1.4rem] font-display text-[clamp(3.4rem,17vw,5.6rem)] font-bold leading-none transition-transform ${flow.won ? 'text-white' : `border-4 border-dashed border-[#C98C43] ${over ? 'scale-105 bg-white' : 'bg-white/50'}`}`}
+            style={flow.won ? { background: LAMPS[digraph] } : undefined}
+          >
+            {flow.won && <motion.span initial={{ scale: 0.3 }} animate={{ scale: 1 }} transition={{ type: 'spring', stiffness: 420, damping: 13 }}>{digraph}</motion.span>}
+          </span>
+          <span className="font-display text-[clamp(3.4rem,17vw,5.6rem)] font-bold leading-none text-[var(--ink)]">{word.slice(2)}</span>
+        </RoundEntrance>
+        <ElenisTurn mood={flow.mood} size="clamp(130px, 36vw, 210px)" className="!mt-4">
+          <button type="button" aria-label="Hear the word" onClick={() => { flow.cancel(); void speakWord(word); }} className="grid h-[4.5rem] w-20 place-items-center text-[var(--accent)]"><SpeakerIcon size={56} /></button>
+        </ElenisTurn>
+      </Scene>
+      <Tray className="!pt-8">
+        <div className="mx-auto grid max-w-lg grid-cols-3 gap-4">
+          {OPTIONS.map((option) => (
+            <Draggable
+              key={option}
+              label={option}
+              disabled={flow.won}
+              state={tileState(flow, option, option === digraph)}
+              className="aspect-[6/5] w-full"
+              onHover={(zone) => setOver(zone === 'start')}
+              onTap={(element) => choose(option, element)}
+              onDrop={(zone, element) => { if (zone === 'start') choose(option, element); }}
             >
-              {phase === 'won' ? digraph : '??'}
-            </span>
-            <span className="text-7xl font-bold font-[Fredoka] text-gray-800 lowercase">{rest}</span>
-          </div>
+              <span className="font-display text-[clamp(2.6rem,12vw,4rem)] font-bold leading-none" style={{ color: LAMPS[option] }}>{option}</span>
+            </Draggable>
+          ))}
         </div>
-
-        {/* The digraph teams */}
-        <div className="flex gap-4">
-          {OPTIONS.map((d) => {
-            const highlight = (phase === 'won' || shouldReveal) && d === digraph;
-            return (
-              <motion.button
-                key={`${round}-${d}`}
-                onClick={() => pick(d)}
-                disabled={phase !== 'pick'}
-                animate={wrongPick === d ? { x: [-8, 8, -8, 8, 0] } : {}}
-                whileTap={{ scale: 0.92 }}
-                className={`w-[110px] h-[110px] rounded-3xl shadow-xl press-3d flex items-center justify-center text-6xl font-bold font-[Fredoka] lowercase ring-2 transition-all ${DIGRAPH_STYLE[d]} ${
-                  highlight ? 'ring-4 ring-green-400 animate-hint-pulse scale-105' : ''
-                }`}
-              >
-                {d}
-              </motion.button>
-            );
-          })}
-        </div>
-      </div>
-
-      <CelebrationOverlay show={showCelebration} message="Sound detective!" onComplete={onComplete} />
+      </Tray>
     </GameShell>
   );
 }

@@ -20,6 +20,8 @@ for (const seed of ['library-a', 'library-s', 'library-l']) {
     const errors = captureRuntimeFailures(page);
     const soundRequest = page.waitForRequest((request) => /\/audio\/phonemes\/[a-z]+\.mp3/.test(request.url()));
     await page.goto('/world/2/letter-intro');
+    // Browsers hold sound back until the first tap, as the title screen's Play! button gives in real play.
+    await page.getByRole('progressbar', { name: 'Adventure progress' }).click();
     const sound = new URL((await soundRequest).url()).pathname.split('/').pop()!.replace('.mp3', '');
     const answer = page.getByRole('button', { name: sound, exact: true });
     await expect(answer).toHaveCount(1);

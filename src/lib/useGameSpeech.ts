@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { speak, speakInstruction, speakPhoneme, stopSpeaking } from './speech';
+import { speak, speakClip, speakInstruction, speakPhoneme, stopSpeaking } from './speech';
 import { canAutomaticallyRevealAnswer } from '@/content/learningIntegrity';
 
 export function useInstructionSpeech(gameId: string, active = true, deps: unknown[] = []) {
@@ -148,6 +148,7 @@ export function useGameSpeechWithOptions(
 export type SpeechPart =
   | { say: string }
   | { phoneme: string }
+  | { clip: string }
   | { pause: number }
   | { options: string[] };
 
@@ -169,6 +170,8 @@ export function useComposedSpeech(parts: SpeechPart[], deps: unknown[] = []) {
         await speak(part.say);
       } else if ('phoneme' in part) {
         await speakPhoneme(part.phoneme);
+      } else if ('clip' in part) {
+        await speakClip(part.clip);
       } else if ('pause' in part) {
         await new Promise((r) => setTimeout(r, part.pause));
       } else if ('options' in part) {
@@ -202,7 +205,14 @@ export function useComposedSpeech(parts: SpeechPart[], deps: unknown[] = []) {
     runSequence(thisRun);
   }, [runSequence]);
 
-  return { activeOption, replay };
+  /** Drop the rest of the sequence, e.g. because the child already answered. */
+  const cancel = useCallback(() => {
+    runIdRef.current += 1;
+    setActiveOption(-1);
+    stopSpeaking();
+  }, []);
+
+  return { activeOption, replay, cancel };
 }
 
 export function useWrongAttempts(roundKey: unknown, maxAttempts = 3) {

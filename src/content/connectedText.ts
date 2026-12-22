@@ -5,16 +5,17 @@ export interface PictureComprehensionRound {
   options: string[];
 }
 
-export interface IconComprehensionOption {
-  label: string;
-  icon: string;
+/** One picture in the beach detective's album: something on top of something. */
+export interface SceneCard {
+  subject: string;
+  place: string;
 }
 
-export interface IconComprehensionRound {
+export interface SceneRound {
   sentence: string;
-  question: string;
-  correct: string;
-  options: IconComprehensionOption[];
+  correct: SceneCard;
+  /** One shares the subject and one shares the place, so both words matter. */
+  decoys: [SceneCard, SceneCard];
 }
 
 export interface BossSentenceRound {
@@ -52,67 +53,23 @@ export const MANATEE_COMPREHENSION_ROUNDS: PictureComprehensionRound[] = [
   { sentence: 'The cat is in the net.', question: 'Who is in the net?', correct: 'cat', options: ['cat', 'fish', 'dog'] },
 ];
 
-export const BEACH_COMPREHENSION_ROUNDS: IconComprehensionRound[] = [
-  {
-    sentence: 'The red hat is on the sand.',
-    question: 'What color is the hat?',
-    correct: 'red',
-    options: [{ label: 'red', icon: '🔴' }, { label: 'blue', icon: '🔵' }, { label: 'green', icon: '🟢' }],
-  },
-  {
-    sentence: 'The big net is on the log.',
-    question: 'What is on the log?',
-    correct: 'a net',
-    options: [{ label: 'a net', icon: '🥅' }, { label: 'a hat', icon: '🧢' }, { label: 'a cup', icon: '🥤' }],
-  },
-  {
-    sentence: 'The man got the net.',
-    question: 'Who got the net?',
-    correct: 'a man',
-    options: [{ label: 'a man', icon: '👨' }, { label: 'a dog', icon: '🐶' }, { label: 'a cat', icon: '🐱' }],
-  },
-  {
-    sentence: 'The dog is on the sand.',
-    question: 'Where is the dog?',
-    correct: 'on the sand',
-    options: [{ label: 'on the sand', icon: '🏖️' }, { label: 'on a bed', icon: '🛏️' }, { label: 'on the ship', icon: '🚢' }],
-  },
-  {
-    sentence: 'The net is on the ship.',
-    question: 'What is on the ship?',
-    correct: 'a net',
-    options: [{ label: 'a net', icon: '🥅' }, { label: 'a hat', icon: '🧢' }, { label: 'a cup', icon: '🥤' }],
-  },
-  {
-    sentence: 'The cup is on the log.',
-    question: 'What is on the log?',
-    correct: 'a cup',
-    options: [{ label: 'a cup', icon: '🥤' }, { label: 'a net', icon: '🥅' }, { label: 'a hat', icon: '🧢' }],
-  },
-  {
-    sentence: 'The dog got the net.',
-    question: 'Who got the net?',
-    correct: 'a dog',
-    options: [{ label: 'a dog', icon: '🐶' }, { label: 'a man', icon: '👨' }, { label: 'a cat', icon: '🐱' }],
-  },
-  {
-    sentence: 'The dog is on the ship.',
-    question: 'Where is the dog?',
-    correct: 'on the ship',
-    options: [{ label: 'on the ship', icon: '🚢' }, { label: 'on the sand', icon: '🏖️' }, { label: 'on a bed', icon: '🛏️' }],
-  },
-  {
-    sentence: 'The cup is on the ship.',
-    question: 'What is on the ship?',
-    correct: 'a cup',
-    options: [{ label: 'a cup', icon: '🥤' }, { label: 'a net', icon: '🥅' }, { label: 'a hat', icon: '🧢' }],
-  },
-  {
-    sentence: 'The cat got the net.',
-    question: 'Who got the net?',
-    correct: 'a cat',
-    options: [{ label: 'a cat', icon: '🐱' }, { label: 'a dog', icon: '🐶' }, { label: 'a man', icon: '👨' }],
-  },
+const scene = (subject: string, place: string, otherSubject: string, otherPlace: string): SceneRound => ({
+  sentence: `The ${subject} is on the ${place}.`,
+  correct: { subject, place },
+  decoys: [{ subject, place: otherPlace }, { subject: otherSubject, place }],
+});
+
+export const BEACH_SCENE_ROUNDS: SceneRound[] = [
+  scene('dog', 'ship', 'cat', 'log'),
+  scene('cat', 'bed', 'dog', 'ship'),
+  scene('pig', 'log', 'hen', 'bed'),
+  scene('hen', 'bus', 'pig', 'ship'),
+  scene('bug', 'rug', 'cup', 'log'),
+  scene('cup', 'log', 'hat', 'bed'),
+  scene('hat', 'ship', 'cup', 'rug'),
+  scene('pig', 'bed', 'cat', 'bus'),
+  scene('dog', 'rug', 'pig', 'log'),
+  scene('cat', 'bus', 'hen', 'rug'),
 ];
 
 export const WORLD_5_BOSS_SENTENCES: BossSentenceRound[] = [
@@ -156,6 +113,11 @@ const DECODABLE_LEXICON: Record<string, string[]> = {
   sat: ['s', 'a', 't'], shed: ['sh', 'e', 'd'], ship: ['sh', 'i', 'p'], shop: ['sh', 'o', 'p'], ten: ['t', 'e', 'n'],
   tent: ['t', 'e', 'n', 't'], thin: ['th', 'i', 'n'], to: ['t', 'o'], van: ['v', 'a', 'n'],
 };
+
+/** The sounds in a word she can work out herself, or null for a heart word. */
+export function getReadableUnits(word: string): string[] | null {
+  return DECODABLE_LEXICON[word.toLowerCase().replace(/[^a-z]/g, '')] ?? null;
+}
 
 const tokenize = (text: string) => text.toLowerCase().match(/[a-z]+/g) || [];
 

@@ -1,25 +1,27 @@
 'use client';
 
-import { useState, useCallback, useMemo, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
+import { useMemo } from 'react';
 import EleniCharacter from '@/components/eleni/EleniCharacter';
-import CelebrationOverlay from '@/components/ui/CelebrationOverlay';
+import { PictureTile, RoundEntrance, Scene, Tile, Tray } from '@/components/game/kit/parts';
+import { rhymePrompt } from '@/components/game/kit/rhymePrompt';
+import { tileState, useGameFlow } from '@/components/game/kit/useGameFlow';
+import { SpeakerIcon } from '@/components/ui/Icons';
 import GameShell from '@/components/ui/GameShell';
-import { useGameStore } from '@/lib/store';
-import { WORLDS } from '@/lib/constants';
-import { speakFeedback, speakReveal } from '@/lib/speech';
-import { useComposedSpeech, useGameSpeech, useInstructionSpeech, useWrongAttempts } from '@/lib/useGameSpeech';
 import WordCard from '@/components/ui/WordCard';
-import { playSoundEffect } from '@/lib/audio';
-import { buildAssessmentChoiceSet } from '@/lib/roundSelector';
-import { useContentSession } from '@/lib/useContentSession';
-import { getInitialSoundGroups, getWordsForActivity } from '@/content/registry';
-import { getPracticedPhonemes } from '@/content/progression';
-import { canSharePictureChoices } from '@/content/pictureConflicts';
-import { canShareSoundChoices } from '@/content/phonemeConflicts';
-import { WORLD_4_PICTURE_ROUNDS, isWorld4PictureRoundSafe, isWorld4RoundDecodable } from '@/content/world4Content';
-import { WORLD_5_BOSS_SENTENCES, WORLD_6_BOSS_SENTENCES } from '@/content/connectedText';
 import { WORLD_1_BOSS_CHALLENGES } from '@/content/bossContent';
+import { WORLD_5_BOSS_SENTENCES, WORLD_6_BOSS_SENTENCES } from '@/content/connectedText';
+import { canShareSoundChoices } from '@/content/phonemeConflicts';
+import { canSharePictureChoices } from '@/content/pictureConflicts';
+import { getPracticedPhonemes } from '@/content/progression';
+import { getInitialSoundGroups, getWordsForActivity } from '@/content/registry';
+import { isWorld4PictureRoundSafe, isWorld4RoundDecodable, WORLD_4_PICTURE_ROUNDS } from '@/content/world4Content';
+import { WORLDS } from '@/lib/constants';
+import { buildAssessmentChoiceSet } from '@/lib/roundSelector';
+import { speak, speakPhoneme, speakWord } from '@/lib/speech';
+import { useGameStore } from '@/lib/store';
+import { useContentSession } from '@/lib/useContentSession';
+import type { SpeechPart } from '@/lib/useGameSpeech';
 
 interface BossChallenge {
   type: 'picture-match' | 'word-read' | 'sentence';
@@ -73,11 +75,29 @@ const BOSS_DATA: Record<number, { name: string; challenges: BossChallenge[] }> =
 const optionId = (option: string) => option;
 const challengeId = (challenge: BossChallenge) => challenge.contentId || `${challenge.type}:${challenge.prompt}:${challenge.correct}`;
 
+/** The picture a World 1 question is about: "rhymes with cat", "banana has...". */
+const subjectOf = (challenge: BossChallenge) =>
+  challenge.prompt.match(/rhymes with (\w+)/)?.[1] ?? challenge.prompt.match(/"(\w+)"/)?.[1];
+const isCount = (option: string) => /^\d+$/.test(option);
+
+function askFor(current: BossChallenge): SpeechPart[] {
+  if (current.phonemeId) return [{ say: 'Which picture starts with this sound?' }, { pause: 250 }, { phoneme: current.phonemeId }];
+  // Assessment prompts never pronounce a written target or an answer option.
+  if (current.type === 'word-read') return [{ say: 'What word is this?' }];
+  if (current.type === 'sentence') return [{ say: 'Read the sentence!' }, { pause: 2600 }, { say: current.question ?? '' }];
+  const subject = subjectOf(current);
+  if (!subject) return [{ say: current.prompt }];
+  return isCount(current.correct)
+    ? [{ say: 'How many beats does this word have? Clap for each beat!' }, { pause: 150 }, { say: subject }]
+    : rhymePrompt(subject, current.options);
+}
+
 interface Props {
   worldId: number;
   onComplete: () => void;
 }
 
+/** The world's friend is waiting in the clouds. Each answer brings them closer. */
 export default function BossLevel({ worldId, onComplete }: Props) {
   const boss = BOSS_DATA[worldId];
   const world = WORLDS.find((w) => w.id === worldId);
@@ -142,169 +162,93 @@ export default function BossLevel({ worldId, onComplete }: Props) {
     getId: challengeId,
   });
   const challenges = session.items;
-  const [round, setRound] = useState(0);
-  const [feedback, setFeedback] = useState<'correct' | 'wrong' | null>(null);
-  const [showCelebration, setShowCelebration] = useState(false);
-  const { completeBoss, addCoins, addPassportStamp, addCompanion, addCostume } = useGameStore();
 
+  const friend = world?.reward.companion ?? 'parrot';
+  const flow = useGameFlow({
+    worldId, gameId: `boss-${worldId}`, total: challenges.length, coins: 20, skipSave: true,
+    prompt: (round) => askFor(challenges[round]),
+    onFinish: () => {
+      const store = useGameStore.getState();
+      store.completeBoss(worldId);
+      store.addPassportStamp(worldId);
+      store.addCoins(20);
+      if (world?.reward.companion) store.addCompanion(world.reward.companion);
+      if (world?.reward.costume) store.addCostume(world.reward.costume);
+    },
+  });
+  const { round } = flow;
   const current = challenges[round];
-  const stableOptions = useMemo(() => buildAssessmentChoiceSet(current.correct, current.options, {
+  const options = useMemo(() => buildAssessmentChoiceSet(current.correct, current.options, {
     count: 3,
     round,
     seed: session.seed,
     getId: optionId,
     canUseDistractor: (answer, distractor) => canSharePictureChoices(answer, distractor),
   }), [current, round, session.seed]);
+  const subject = current.type === 'picture-match' && !current.phonemeId ? subjectOf(current) : undefined;
+  const found = (flow.won ? round + 1 : round) / Math.max(1, challenges.length);
 
-  // Assessment prompts never pronounce answer options. Written-word rounds
-  // use picture-only choices, and sentence rounds remain self-read.
-  const picturePrompt = useGameSpeech(current.type === 'picture-match' && !current.phonemeId ? current.prompt : null, [round]);
-  const soundPicturePrompt = useComposedSpeech(
-    current.type === 'picture-match' && current.phonemeId
-      ? [{ say: 'Which picture starts with this sound?' }, { pause: 250 }, { phoneme: current.phonemeId }]
-      : [],
-    [round],
-  );
-  const wordReadPrompt = useInstructionSpeech('dragon-feed', current.type === 'word-read', [round]);
-  const sentenceQuestionPrompt = useGameSpeech(
-    current.type === 'sentence' ? current.question || null : null,
-    [round],
-  );
-  const replay = current.type === 'picture-match'
-    ? current.phonemeId ? soundPicturePrompt.replay : picturePrompt.replay
-    : current.type === 'sentence' ? sentenceQuestionPrompt.replay : wordReadPrompt.replay;
-
-  const { shouldReveal, recordWrong } = useWrongAttempts(round);
-
-  useEffect(() => {
-    if (!shouldReveal) return;
-    let cancelled = false;
-    (async () => {
-      await speakReveal(current.correct);
-      if (cancelled) return;
-      await new Promise(r => setTimeout(r, 500));
-      if (cancelled) return;
-      if (round >= challenges.length - 1) {
-        await speakFeedback('complete');
-        if (cancelled) return;
-        completeBoss(worldId);
-        addPassportStamp(worldId);
-        addCoins(20);
-        if (world?.reward.companion) addCompanion(world.reward.companion);
-        if (world?.reward.costume) addCostume(world.reward.costume);
-        playSoundEffect('celebrate');
-        setShowCelebration(true);
-      } else {
-        setRound((r) => r + 1);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [shouldReveal, current, round, challenges, worldId, world, completeBoss, addCoins, addPassportStamp, addCompanion, addCostume]);
-
-  const handleAnswer = useCallback((answer: string) => {
-    if (feedback || shouldReveal) return;
-    const isLast = round >= challenges.length - 1;
-    if (answer === current.correct) {
-      playSoundEffect('correct');
-      setFeedback('correct');
-      (async () => {
-        await speakFeedback(isLast ? 'complete' : 'correct');
-        await new Promise(r => setTimeout(r, 400));
-        setFeedback(null);
-        if (isLast) {
-          completeBoss(worldId);
-          addPassportStamp(worldId);
-          addCoins(20);
-          if (world?.reward.companion) addCompanion(world.reward.companion);
-          if (world?.reward.costume) addCostume(world.reward.costume);
-          playSoundEffect('celebrate');
-          setShowCelebration(true);
-        } else {
-          setRound((r) => r + 1);
-        }
-      })();
+  const answer = (option: string, element: Element) => {
+    if (option === current.correct) {
+      flow.win({ at: element, say: () => (isCount(option) ? speak(option) : speakWord(option)) });
     } else {
-      playSoundEffect('wrong');
-      setFeedback('wrong');
-      recordWrong();
-      speakFeedback('wrong');
-      setTimeout(() => setFeedback(null), 2000);
+      flow.miss({ key: option, say: async () => { if (current.phonemeId) await speakPhoneme(current.phonemeId); } });
     }
-  }, [feedback, shouldReveal, current, round, challenges, worldId, world, completeBoss, addCoins, addPassportStamp, addCompanion, addCostume, recordWrong]);
+  };
 
   return (
-    <GameShell
-      complete={showCelebration}
-      onBack={onComplete}
-      onReplay={replay}
-      round={round}
-      totalRounds={challenges.length}
-      progressIcon="\uD83C\uDFC6"
-      bgClassName={world?.bgGradient || 'from-pink-400 to-purple-400'}
-    >
-      <div className="flex-1 flex flex-col items-center justify-evenly py-2">
-        {/* Leni + boss title */}
-        <div className="flex flex-col items-center gap-1">
-          <EleniCharacter pose={feedback === 'correct' ? 'celebrating' : 'excited'} size={120} />
-          <h2 className="text-2xl font-bold font-[Fredoka] text-amber-700">\uD83C\uDFC6 {boss.name}</h2>
+    <GameShell {...flow.shell} companion={friend} onBack={onComplete}>
+      <Scene className="!justify-end">
+        {/* A new friend steps out of the shadows, a little more each round. */}
+        <div className="relative my-auto grid h-[min(30vh,15rem)] w-[min(62vw,15rem)] place-items-center" aria-hidden="true">
+          <span className="sunburst absolute -inset-8 rounded-full opacity-50" />
+          <span className="absolute inset-0 rounded-full border-[8px] border-[var(--glow)] bg-white/35" />
+          <img src={`/images/art/companions/companion-${friend}.webp`} alt="" className="absolute h-[84%] w-[84%] object-contain opacity-50 brightness-0" />
+          <motion.img
+            src={`/images/art/companions/companion-${friend}.webp`}
+            alt=""
+            initial={false}
+            animate={{ clipPath: `inset(${(1 - found) * 100}% 0% 0% 0%)`, scale: flow.won ? [1, 1.12, 1] : 1 }}
+            transition={{ duration: 0.7, ease: 'easeOut' }}
+            className="absolute h-[84%] w-[84%] object-contain"
+          />
         </div>
-
-        {/* The prompt / word / sentence */}
-        <AnimatePresence mode="wait">
-          <motion.div key={round} initial={{ scale: 0.5, opacity: 0 }} animate={{ scale: 1, opacity: 1 }}
-            exit={{ scale: 0.5, opacity: 0 }} className="text-center w-full max-w-md">
-            {current.type === 'word-read' ? (
-              <div className="bg-white rounded-3xl px-12 py-7 shadow-xl mx-auto inline-block">
-                <span className="text-6xl font-bold font-[Fredoka] text-gray-800 lowercase">{current.correct}</span>
-              </div>
-            ) : current.type === 'sentence' ? (
-              <div className="bg-white rounded-3xl px-6 py-5 shadow-xl">
-                <p className="text-2xl font-bold font-[Fredoka] text-gray-800">{current.prompt}</p>
-                <p data-testid="boss-question" className="text-xl font-semibold font-[Fredoka] text-violet-700 mt-3">{current.question}</p>
-              </div>
+        <div className="flex w-full items-end justify-center gap-3">
+          <EleniCharacter pose={flow.mood} size="clamp(112px, 31vw, 200px)" className="-mb-2 shrink-0" />
+          <RoundEntrance id={round} className="mb-5 min-w-0">
+            <div className="bubble bubble-left grid min-h-[6.5rem] min-w-[7.5rem] place-items-center px-5 py-4 text-center">
+              {current.type === 'word-read' ? (
+                <span className="font-display text-6xl font-bold lowercase leading-none text-[var(--ink)] sm:text-8xl">{current.correct}</span>
+              ) : current.type === 'sentence' ? (
+                <div>
+                  <p className="font-display text-[clamp(1.6rem,7vw,2.6rem)] font-semibold leading-tight text-[var(--ink)]">{current.prompt}</p>
+                  <p data-testid="boss-question" className="mt-2 font-display text-lg font-medium text-[var(--accent)]">{current.question}</p>
+                </div>
+              ) : subject ? (
+                <span className="block h-[clamp(92px,26vw,140px)] w-[clamp(92px,26vw,140px)]"><WordCard word={subject} size="fill" /></span>
+              ) : (
+                <button type="button" aria-label="Hear the sound" onClick={() => { flow.cancel(); if (current.phonemeId) void speakPhoneme(current.phonemeId); }} className="text-[var(--accent)]"><SpeakerIcon size={66} /></button>
+              )}
+            </div>
+          </RoundEntrance>
+        </div>
+      </Scene>
+      <Tray>
+        <h2 className="sr-only">{boss.name}</h2>
+        <RoundEntrance id={round} className="grid grid-cols-3 gap-3">
+          {options.map((option) => {
+            const state = tileState(flow, option, option === current.correct);
+            return isCount(option) ? (
+              <Tile key={option} data-testid="boss-answer-choice" aria-label={option} state={state} disabled={flow.won} onClick={(event) => answer(option, event.currentTarget)} className="aspect-square w-full flex-col gap-2">
+                <span className="font-display text-6xl font-bold leading-none">{option}</span>
+                <span className="flex gap-1.5">{Array.from({ length: Number(option) }, (_, i) => <span key={i} className="h-4 w-4 rounded-full bg-[var(--accent)]" />)}</span>
+              </Tile>
             ) : (
-              <div className="bg-white rounded-3xl px-6 py-4 shadow-xl">
-                {current.icon && <span className="text-7xl block mb-1">{current.icon}</span>}
-                <p className="text-xl font-[Fredoka] font-semibold text-gray-700">{current.prompt}</p>
-              </div>
-            )}
-          </motion.div>
-        </AnimatePresence>
-
-        {/* Big answer choices */}
-        <div className="flex gap-4 flex-wrap justify-center">
-          {stableOptions.map((opt) => {
-            const isRight = opt === current.correct;
-            const highlight =
-              (shouldReveal && isRight) ? 'ring-4 ring-green-400 scale-105 animate-hint-pulse'
-                : (feedback === 'correct' && isRight) ? 'ring-4 ring-green-400'
-                  : '';
-            return (
-              <motion.button key={opt} data-testid="boss-answer-choice" whileTap={{ scale: 0.92 }} onClick={() => handleAnswer(opt)}
-                disabled={feedback !== null || shouldReveal}
-                className={`rounded-3xl shadow-xl bg-white press-3d transition-all ${highlight}`}>
-                {current.type === 'word-read' || current.type === 'sentence' ? (
-                  <span className="flex items-center justify-center p-3">
-                    <WordCard word={opt} size={96} />
-                  </span>
-                ) : current.type === 'picture-match' && !/^\d+$/.test(opt) ? (
-                  <span className="flex items-center justify-center p-3">
-                    <WordCard word={opt} size={96} />
-                  </span>
-                ) : (
-                  <span className="block px-8 py-5 text-4xl font-bold font-[Fredoka] text-gray-700 lowercase">{opt}</span>
-                )}
-              </motion.button>
+              <PictureTile key={option} word={option} data-testid="boss-answer-choice" state={state} disabled={flow.won} onClick={(event) => answer(option, event.currentTarget)} />
             );
           })}
-        </div>
-      </div>
-
-      <CelebrationOverlay
-        show={showCelebration}
-        message={`${world?.subtitle} complete! Passport stamp earned!`}
-        onComplete={onComplete}
-      />
+        </RoundEntrance>
+      </Tray>
     </GameShell>
   );
 }
