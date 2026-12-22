@@ -122,14 +122,14 @@ export default function CelebrationOverlay({ show, onMap, total, coins, words = 
               <button type="button" onClick={onMap} aria-label="Back to the map" className="chunky chunky-plain h-[4.5rem] w-[4.5rem] shrink-0">
                 <MapIcon size={34} />
               </button>
-              <button type="button" onClick={next ? next.go : onMap} className="chunky chunky-accent chunky-invite h-[4.5rem] min-w-0 flex-1 gap-2 px-3 text-xl">
+              <button type="button" onClick={next ? next.go : onMap} className="chunky chunky-accent chunky-invite h-[4.5rem] min-w-0 flex-1 gap-2 px-2.5 text-[1.05rem] sm:text-xl">
                 {next && (
                   <span className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-white/90 p-1.5">
                     <img src={next.picture} alt="" className="h-full w-full object-contain" />
                   </span>
                 )}
-                <span className="line-clamp-2 min-w-0 text-left leading-[1.05]">{next ? next.label : 'Keep going'}</span>
-                <PlayIcon size={26} className="shrink-0" />
+                <span className="line-clamp-3 min-w-0 text-left leading-[1.05]">{next ? next.label : 'Keep going'}</span>
+                <PlayIcon size={22} className="shrink-0" />
               </button>
             </div>
           </motion.div>

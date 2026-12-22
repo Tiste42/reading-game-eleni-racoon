@@ -117,15 +117,15 @@ export default function WorldMap({ onTitle }: { onTitle: () => void }) {
       <nav className="fixed inset-x-0 bottom-0 z-30">
         <div className="tray px-3 pb-[max(env(safe-area-inset-bottom),1.1rem)] pt-4">
         <div className="mx-auto flex max-w-xl items-stretch gap-3">
-          <button type="button" onClick={() => router.push('/shop')} aria-label="Leni's Shop" className="chunky chunky-plain h-[4.8rem] w-[4.8rem] shrink-0 p-2">
+          <button type="button" onClick={() => router.push('/shop')} aria-label="Leni's Shop" className="chunky chunky-plain h-[4.8rem] w-16 shrink-0 sm:w-[4.8rem] p-2">
             <img src="/images/art/shop/lollipop.webp" alt="" className="h-full w-full object-contain" />
           </button>
-          <button type="button" onClick={() => router.push(`/world/${next.worldId}/${next.gameId}`)} className="chunky chunky-accent chunky-invite h-[4.8rem] min-w-0 flex-1 gap-2.5 px-3 text-xl">
-            <span className="grid h-14 w-14 shrink-0 place-items-center rounded-full bg-white p-1.5"><img src={GAME_ART[next.gameId]} alt="" className="h-full w-full object-contain" /></span>
-            <span className="line-clamp-2 min-w-0 text-left leading-[1.05]">{next.name}</span>
-            <PlayIcon size={30} className="shrink-0" />
+          <button type="button" onClick={() => router.push(`/world/${next.worldId}/${next.gameId}`)} className="chunky chunky-accent chunky-invite h-[4.8rem] min-w-0 flex-1 gap-2 px-2.5 text-[1.05rem] sm:text-xl">
+            <span className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-white p-1.5 sm:h-14 sm:w-14"><img src={GAME_ART[next.gameId]} alt="" className="h-full w-full object-contain" /></span>
+            <span className="line-clamp-3 min-w-0 text-left leading-[1.05]">{next.name}</span>
+            <PlayIcon size={22} className="shrink-0" />
           </button>
-          <button type="button" onClick={() => router.push('/library')} aria-label="Leni's Library" className="chunky chunky-plain h-[4.8rem] w-[4.8rem] shrink-0 p-1.5">
+          <button type="button" onClick={() => router.push('/library')} aria-label="Leni's Library" className="chunky chunky-plain h-[4.8rem] w-16 shrink-0 sm:w-[4.8rem] p-1.5">
             <img src="/images/art/eleni/eleni-reading.webp" alt="" className="h-full w-full object-contain" />
           </button>
         </div>
