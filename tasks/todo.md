@@ -14,7 +14,10 @@ and blending is the clear thread. Existing saves keep working.
 - [x] Every game and finale played to its end by a script, wrong answers included: phone + landscape (Chromium), iPad size (WebKit)
 - [x] Real touch gestures: slide, drag, trace, rub
 - [x] Typecheck, lint, 45 unit tests, content validation, production build, e2e (Chromium 37 passed / 1 skipped; WebKit audio specs passed)
-- [ ] Listen on a real iPad/phone: sliding blends (`public/audio/stretch`) are stretched from the approved recordings and nobody has heard them yet
+- [x] Sliding blends sounded robotic (vowels were time-stretched up to 7x): now the approved recordings, only trimmed (`public/audio/slide`)
+- [x] The whole word card slides by mouse or touch, not only the letters; quick swipes play every sound
+- [x] Clap & Count: every session has three long words (3-4 beats), two 2-beat, one 1-beat
+- [ ] Listen to the sliding blends on a real iPad/phone
 - [ ] New narration needs a real ElevenLabs key in `.env.local` (current value is a key ID, not an `sk_` key)
 
 # Phoneme library regression — 2026-09-09

@@ -1,6 +1,6 @@
 'use client';
 
-import { duckMusic, getAudio, playNativeAudio, stopNativeAudio, unduckMusic } from './audio';
+import { duckMusic, getAudio, nativeAudioHeard, playNativeAudio, stopNativeAudio, unduckMusic } from './audio';
 import { shouldUseNativeMediaAudio } from './audioPlatform';
 import { stopSpeaking } from './speech';
 import { useGameStore } from './store';
@@ -9,12 +9,12 @@ import { HELD_PHONEMES } from '@/content/phonemeTiming';
 /**
  * The voice under the child's finger while they slide across a word.
  *
- * Entering a letter starts its held sound and melts the previous one into it, so
- * s-a-t comes out as "sssaaat" with no gaps. Lifting the finger stops the sound.
- * Clips come from the approved recordings via scripts/build-stretch-audio.mjs.
+ * Entering a letter starts its sound and melts the previous one into it, so
+ * s-a-t runs together. Lifting the finger stops the sound.
+ * Clips come from the approved recordings via scripts/build-slide-audio.mjs.
  */
 const MELT_MS = 70;
-const clipPath = (phonemeId: string) => `stretch/${phonemeId}.mp3`;
+const clipPath = (phonemeId: string) => `slide/${phonemeId}.mp3`;
 
 export function preloadBlend(phonemeIds: readonly string[]): void {
   // Apple mobile assigns one shared media element right before playback.
@@ -57,6 +57,10 @@ export function createBlendVoice() {
       const id = sound.play();
       sound.volume(volume, id);
       active = { src, id, held: HELD_PHONEMES.has(phonemeId) };
+    },
+    /** Whether the current sound has been audible long enough to move on. */
+    heard() {
+      return !useGameStore.getState().soundEnabled || !shouldUseNativeMediaAudio() || nativeAudioHeard('speech', 0.15);
     },
     /** The finger lifted, or the word is finished. */
     stop() {

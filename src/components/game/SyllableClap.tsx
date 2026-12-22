@@ -8,6 +8,7 @@ import { CheckIcon, UndoIcon } from '@/components/ui/Icons';
 import GameShell from '@/components/ui/GameShell';
 import WordCard from '@/components/ui/WordCard';
 import { getSyllableWords } from '@/content/registry';
+import { selectSyllableWords } from '@/content/syllableRounds';
 import type { SyllableWord } from '@/content/types';
 import { speakWord } from '@/lib/speech';
 import { useGameStore } from '@/lib/store';
@@ -22,7 +23,7 @@ interface Props { worldId: number; onComplete: () => void }
 /** Say the word, drum one beat for each part, then check. */
 export default function SyllableClap({ worldId, onComplete }: Props) {
   const packs = useGameStore((state) => state.enabledContentPackIds);
-  const session = useContentSession({ gameId: 'syllable-clap', candidates: getSyllableWords(packs), count: 6, getId: syllableId });
+  const session = useContentSession({ gameId: 'syllable-clap', candidates: getSyllableWords(packs), count: 6, getId: syllableId, selectItems: selectSyllableWords });
   const [claps, setClaps] = useState(0);
   const flow = useGameFlow({
     worldId, gameId: 'syllable-clap', total: session.items.length, coins: 6,

@@ -69,6 +69,12 @@ export function stopNativeAudio(channel: NativeAudioChannel): void {
  * app resumes. Reassigning src immediately before HTML media playback avoids
  * that dead context and routes through the audible media session.
  */
+/** Apple media starts a beat late: has this channel's clip really been heard yet? */
+export function nativeAudioHeard(channel: NativeAudioChannel, seconds: number): boolean {
+  const { element } = nativeChannel(channel);
+  return element.ended || element.currentTime >= seconds;
+}
+
 export function playNativeAudio(
   path: string,
   channel: NativeAudioChannel,

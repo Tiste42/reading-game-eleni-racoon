@@ -6,6 +6,11 @@ import { HandIcon } from '@/components/ui/Icons';
 import { createBlendVoice, preloadBlend } from '@/lib/blendVoice';
 import type { GraphemeUnit } from '@/content/types';
 
+/** Even in a fast swipe each sound gets at least this long, so none is lost. */
+const MIN_SOUND_MS = 200;
+/** Sound may be blocked altogether, so never wait on it longer than this. */
+const MAX_WAIT_MS = 700;
+
 interface Props {
   units: readonly GraphemeUnit[];
   /** She slid through every sound, left to right, without lifting. */
@@ -29,6 +34,7 @@ export default function SlideWord({
   const voice = useMemo(createBlendVoice, []);
   const strip = useRef<HTMLDivElement>(null);
   const gesture = useRef({ active: false, at: -1, next: 0, moved: false });
+  const queue = useRef<{ waiting: number[]; timer: ReturnType<typeof setTimeout> | null; startedAt: number; whenDone: (() => void) | null }>({ waiting: [], timer: null, startedAt: 0, whenDone: null });
   const [at, setAt] = useState(-1);
   const [travel, setTravel] = useState(0);
   const [touched, setTouched] = useState(false);
@@ -40,7 +46,39 @@ export default function SlideWord({
     setAt(-1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wordKey]);
-  useEffect(() => () => voice.stop(), [voice]);
+  const hush = useCallback(() => {
+    const line = queue.current;
+    if (line.timer) clearTimeout(line.timer);
+    line.timer = null;
+    line.waiting = [];
+    line.whenDone = null;
+    voice.stop();
+  }, [voice]);
+  // A new word, or leaving the game, silences whatever was still queued.
+  useEffect(() => hush, [hush, wordKey]);
+  useEffect(() => { if (disabled) hush(); }, [disabled, hush]);
+
+  const playNext = useCallback(() => {
+    const line = queue.current;
+    if (line.timer) return;
+    const elapsed = performance.now() - line.startedAt;
+    const wait = elapsed < MIN_SOUND_MS ? MIN_SOUND_MS - elapsed : elapsed < MAX_WAIT_MS && !voice.heard() ? 30 : 0;
+    if (wait > 0) {
+      line.timer = setTimeout(() => { line.timer = null; playNext(); }, wait);
+      return;
+    }
+    const index = line.waiting.shift();
+    if (index === undefined) {
+      const done = line.whenDone;
+      line.whenDone = null;
+      done?.();
+      return;
+    }
+    line.startedAt = performance.now();
+    setAt(index);
+    voice.enter(units[index].phonemeId);
+    if (line.waiting.length || line.whenDone) playNext();
+  }, [units, voice]);
 
   const move = useCallback((clientX: number) => {
     const box = strip.current?.getBoundingClientRect();
@@ -51,43 +89,56 @@ export default function SlideWord({
     onTravel?.(progress, true);
     const state = gesture.current;
     if (index === state.at) return;
+    // A quick swipe can jump a letter between two events: visit it anyway.
+    const from = state.at === -1 ? index - 1 : state.at;
+    const step = index > from ? 1 : -1;
     if (state.at !== -1) state.moved = true;
+    for (let letter = from + step; letter !== index + step; letter += step) {
+      if (letter === state.next) state.next += 1;
+      queue.current.waiting.push(letter);
+    }
     state.at = index;
-    if (index === state.next) state.next += 1;
-    setAt(index);
-    voice.enter(units[index].phonemeId);
-  }, [onTravel, units, voice]);
+    playNext();
+  }, [onTravel, playNext, units.length]);
 
   const end = useCallback(() => {
     const state = gesture.current;
     if (!state.active) return;
     state.active = false;
     const finished = state.moved && state.next >= units.length;
-    // A quick tap still deserves to be heard; a slide stops with the finger.
-    setTimeout(() => { if (!gesture.current.active) { voice.stop(); setAt(-1); } }, state.moved ? 140 : 520);
     onTravel?.(finished ? 1 : 0, false);
-    if (!finished) setTravel(0); else setTravel(1);
-    if (finished) onBlend?.();
-  }, [onBlend, onTravel, units.length, voice]);
+    setTravel(finished ? 1 : 0);
+    queue.current.whenDone = () => {
+      // A quick tap still deserves to be heard; a slide stops with the finger.
+      queue.current.timer = setTimeout(() => {
+        queue.current.timer = null;
+        voice.stop();
+        setAt(-1);
+        if (finished) onBlend?.();
+      }, state.moved ? 140 : 320);
+    };
+    playNext();
+  }, [onBlend, onTravel, playNext, units.length, voice]);
 
   const letter = size === 'lg' ? 'text-[clamp(3.6rem,17vw,6.2rem)]' : 'text-[clamp(2.8rem,12vw,4.4rem)]';
 
   return (
-    <div className={`w-full select-none ${className}`}>
-      <div
-        ref={strip}
-        className={`relative flex w-full touch-none ${disabled ? '' : 'cursor-grab active:cursor-grabbing'}`}
-        onPointerDown={(event) => {
-          if (disabled) return;
-          event.currentTarget.setPointerCapture?.(event.pointerId);
-          gesture.current = { active: true, at: -1, next: 0, moved: false };
-          setTouched(true);
-          move(event.clientX);
-        }}
-        onPointerMove={(event) => { if (gesture.current.active) move(event.clientX); }}
-        onPointerUp={end}
-        onPointerCancel={end}
-      >
+    // The whole card slides: the letters, the track and the space around them.
+    <div
+      className={`-m-3 touch-none select-none p-3 ${disabled ? '' : 'cursor-grab active:cursor-grabbing'} ${className}`}
+      onPointerDown={(event) => {
+        if (disabled) return;
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+        hush();
+        gesture.current = { active: true, at: -1, next: 0, moved: false };
+        setTouched(true);
+        move(event.clientX);
+      }}
+      onPointerMove={(event) => { if (gesture.current.active) move(event.clientX); }}
+      onPointerUp={end}
+      onPointerCancel={end}
+    >
+      <div ref={strip} className="relative flex w-full">
         {units.map((unit, index) => (
           <button
             key={`${unit.text}-${index}`}
